@@ -11,8 +11,17 @@ import pytz
 config_file_path = 'config/'
 err_file_path = 'ERROR_REPORTS/'
 read_attempts = 5
+REQUEST_TIMEOUT = (10, 300)
 static_types = ['jpg', 'png', 'jpeg']
 video_types = ['mp4', 'mpg', 'm4v', 'mkv', 'webm', 'mov', 'avi', 'wmv', 'flv']
+
+
+def replace_listed(obj, to_replace, *value):
+    """``obj.replace`` with the dtypes pandas 2 gives it, for a list or
+    flat dict ``to_replace`` only."""
+    with pd.option_context('future.no_silent_downcasting', True):
+        replaced = obj.replace(to_replace, *value)
+    return replaced.infer_objects()
 
 
 def dir_check(directory):
@@ -641,13 +650,13 @@ def data_to_type(df, float_col=None, date_col=None, str_col=None, int_col=None,
         df[col] = df[col].astype('U')
         df[col] = df[col].apply(lambda x: x.replace('$', ''))
         df[col] = df[col].apply(lambda x: x.replace(',', ''))
-        df[col] = df[col].replace(['nan', 'NA'], 0)
+        df[col] = replace_listed(df[col], ['nan', 'NA'], 0)
         df[col] = pd.to_numeric(df[col], errors='coerce')
         df[col] = df[col].astype(float)
     for col in date_col:
         if col not in df:
             continue
-        df[col] = df[col].replace(['1/0/1900', '1/1/1970'], '0')
+        df[col] = replace_listed(df[col], ['1/0/1900', '1/1/1970'], '0')
         if fill_empty:
             df[col] = df[col].fillna(dt.datetime.today())
         else:

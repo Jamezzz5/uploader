@@ -292,7 +292,7 @@ class Creator(object):
                 cdf = self.set_values_to_imp_col(cdf, position, par_col,
                                                  imp_col)
                 cdf = self.check_undefined_relation(cdf, rel_dict, imp_col)
-                cdf[imp_col] = cdf[imp_col].replace(rel_dict)
+                cdf[imp_col] = utl.replace_listed(cdf[imp_col], rel_dict)
         logging.info('Writing {} row(s) to {}'.format(len(cdf), self.new_file))
         utl.write_df(cdf, self.new_file)
         return self.error_dict
