@@ -75,14 +75,16 @@ class SzkApi(object):
         self.headers = {'api-key': self.api_key}
         data = {'username': self.username, 'password': self.password}
         r = requests.post(login_url, data=json.dumps(data),
-                          headers=self.headers)
+                          headers=self.headers,
+                          timeout=utl.REQUEST_TIMEOUT)
         session_id = r.json()['result']['sessionId']
         self.headers['Authorization'] = session_id
 
     def make_request(self, url):
         if not self.headers:
             self.set_headers()
-        r = requests.get(url, headers=self.headers)
+        r = requests.get(url, headers=self.headers,
+                         timeout=utl.REQUEST_TIMEOUT)
         return r
 
     def set_id_dict(self, szk_object='all'):
