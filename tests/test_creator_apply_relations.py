@@ -3,6 +3,7 @@ import logging
 import openpyxl
 import pandas as pd
 import pytest
+from xlsxwriter.exceptions import InvalidWorksheetName
 
 import upload.creator as cre
 import upload.utils as utl
@@ -10,6 +11,36 @@ import upload.utils as utl
 REL_COLS = [cre.Creator.rel_col_name, cre.Creator.rel_col_pos,
             cre.Creator.rel_col_val, cre.Creator.rel_col_imp,
             cre.Creator.rel_col_imp_new_value]
+
+
+def test_write_publishes_only_complete_workbooks(tmp_path):
+    """A failed write leaves the prior file intact and text stays literal;
+    the fast read matches openpyxl's and refuses what pandas refuses."""
+    path = tmp_path / 'config.xlsx'
+    names = ['=1+2', 'https://example.org/ad']
+    frame = pd.DataFrame({'name': names, 'id': ['0012', None],
+                          'budget': [5, 2.5],
+                          'start': pd.to_datetime(['2026-01-02', None])})
+    utl.write_df(frame, path, 'Ads')
+    book = openpyxl.load_workbook(path)
+    assert book['Ads']['A2'].data_type == 's'
+    assert book['Ads']['A3'].hyperlink is None
+    for kwargs in ({}, {'dtype': object}):
+        pd.testing.assert_frame_equal(
+            utl.read_excel_cached(path, **kwargs),
+            pd.read_excel(path, engine='openpyxl', **kwargs))
+    original = path.read_bytes()
+    with pytest.raises(InvalidWorksheetName):
+        utl.write_df(frame, path, 'bad/name')
+    assert path.read_bytes() == original
+    assert list(tmp_path.iterdir()) == [path]
+    utl.write_df(frame.iloc[:1], path)
+    assert utl.read_excel_cached(path)['name'].tolist() == names[:1]
+    broken = tmp_path / 'broken.xlsx'
+    broken.write_bytes(b'not a workbook')
+    assert utl.read_excel(broken).empty
+    with pytest.raises(ValueError):
+        utl.read_excel_cached(broken)
 
 
 def _blank_workbook(path):

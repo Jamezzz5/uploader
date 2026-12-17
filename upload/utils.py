@@ -2,11 +2,13 @@ import os
 import re
 import time
 import logging
+import tempfile
 import zipfile
 import xml.etree.ElementTree as ET
 import pandas as pd
 import datetime as dt
 import pytz
+from python_calamine import CalamineError
 
 config_file_path = 'config/'
 err_file_path = 'ERROR_REPORTS/'
@@ -489,11 +491,20 @@ def dir_remove(directory):
 
 
 def write_df(df, file_name, sheet_name='Sheet1'):
+    """Replace the workbook atomically and keep imported text literal."""
     dir_name = os.path.dirname(os.path.abspath(file_name))
     dir_check(dir_name)
-    writer = pd.ExcelWriter(file_name)
-    df.to_excel(writer, sheet_name=sheet_name, index=False)
-    writer.close()
+    options = {'in_memory': True, 'strings_to_formulas': False,
+               'strings_to_urls': False}
+    output = tempfile.NamedTemporaryFile(dir=dir_name, delete=False)
+    try:
+        with output, pd.ExcelWriter(
+                output, engine='xlsxwriter',
+                engine_kwargs={'options': options}) as writer:
+            df.to_excel(writer, sheet_name=sheet_name, index=False)
+        os.replace(output.name, file_name)
+    finally:
+        remove_file(output.name)
     invalidate_excel_cache(file_name)
 
 
@@ -533,6 +544,17 @@ def invalidate_excel_cache(file_name):
         del _EXCEL_CACHE[key]
 
 
+def _read_workbook(file_name, kwargs):
+    """``pd.read_excel``, through the faster calamine for an .xlsx path
+    unless calamine refuses the workbook."""
+    if 'engine' not in kwargs and str(file_name).lower().endswith('.xlsx'):
+        try:
+            return pd.read_excel(file_name, engine='calamine', **kwargs)
+        except CalamineError:
+            pass
+    return pd.read_excel(file_name, **kwargs)
+
+
 def read_excel_cached(file_name, **kwargs):
     """``pd.read_excel`` with one parsed frame kept per (path, mtime,
     size, arguments), handed out as a copy.
@@ -551,7 +573,7 @@ def read_excel_cached(file_name, **kwargs):
     key = _excel_cache_key(file_name, kwargs)
     if key is not None and key in _EXCEL_CACHE:
         return _EXCEL_CACHE[key].copy()
-    df = pd.read_excel(file_name, **kwargs)
+    df = _read_workbook(file_name, kwargs)
     if key is not None:
         if len(_EXCEL_CACHE) >= _EXCEL_CACHE_MAX:
             _EXCEL_CACHE.clear()

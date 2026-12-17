@@ -1,4 +1,5 @@
 import os
+import re
 import sys
 import yaml
 import uuid
@@ -37,6 +38,23 @@ CRITERIA_KINDS = {
                  'field': 'languageConstant',
                  'collection': 'languageConstants'},
 }
+DEMOGRAPHIC_VALUES = {
+    'AGE_RANGE': ('AGE_RANGE_18_24', 'AGE_RANGE_25_34', 'AGE_RANGE_35_44',
+                  'AGE_RANGE_45_54', 'AGE_RANGE_55_64', 'AGE_RANGE_65_UP',
+                  'AGE_RANGE_UNDETERMINED'),
+    'GENDER': ('MALE', 'FEMALE', 'UNDETERMINED'),
+    'INCOME_RANGE': ('INCOME_RANGE_0_50', 'INCOME_RANGE_50_60',
+                     'INCOME_RANGE_60_70', 'INCOME_RANGE_70_80',
+                     'INCOME_RANGE_80_90', 'INCOME_RANGE_90_UP',
+                     'INCOME_RANGE_UNDETERMINED'),
+    'PARENTAL_STATUS': ('PARENT', 'NOT_A_PARENT', 'UNDETERMINED'),
+}
+DEMOGRAPHIC_FIELDS = {'AGE_RANGE': 'ageRange', 'GENDER': 'gender',
+                      'INCOME_RANGE': 'incomeRange',
+                      'PARENTAL_STATUS': 'parentalStatus'}
+AUDIENCE_KINDS = {'AUDIENCE': ('audience', 'audiences'),
+                  'CUSTOM_AUDIENCE': ('customAudience', 'customAudiences')}
+VIDEO_RESPONSIVE_AD = 'videoResponsiveAd'
 
 
 def criteria_tokens(value):
@@ -94,6 +112,49 @@ def _criterion(customer, campaign, kind, criterion_id, excluded):
     if excluded:
         body['negative'] = True
     return body
+
+
+def demographic_value(kind, token):
+    """Google's spelling of a demographic token of ``kind`` given as the
+    enum or a friendlier form (``18-24``, ``65+``, ``Not a parent``)."""
+    text = str(token or '').strip().upper().replace('+', '_UP')
+    text = '_'.join(text.replace('-', ' ').split())
+    values = DEMOGRAPHIC_VALUES[kind]
+    return next((value for value in (text, f'{kind}_{text}')
+                 if value in values), None)
+
+
+def _id_text(value):
+    """A cell as text, without the ``.0`` of an id read as a number."""
+    if isinstance(value, float) and value.is_integer():
+        value = int(value)
+    return '' if value is None else str(value)
+
+
+def ad_group_criteria(row, columns):
+    """``(targeted, excluded)`` criteria from a row's ``columns`` cells:
+    a demographic cell excludes the rest of its type, an audience cell
+    targets its ids.
+
+    :raises ValueError: a demographic value Google does not have
+    """
+    targeted, excluded = [], []
+    for column, kind in columns.items():
+        tokens = utl.split_list(_id_text(row.get(column)))
+        if kind in AUDIENCE_KINDS:
+            targeted += [{'xsi_type': kind, 'id': token} for token in tokens]
+            continue
+        picked = {token: demographic_value(kind, token) for token in tokens}
+        unknown = [token for token, value in picked.items() if not value]
+        if unknown:
+            raise ValueError(
+                f'The {column.replace("_", " ")} cell holds '
+                f'{", ".join(unknown)}, which Google Ads does not offer. '
+                f'Use {", ".join(DEMOGRAPHIC_VALUES[kind])}.')
+        excluded += [{'xsi_type': kind, 'type': value}
+                     for value in DEMOGRAPHIC_VALUES[kind]
+                     if picked and value not in picked.values()]
+    return targeted, excluded
 
 
 def geo_target_type(value):
@@ -1010,16 +1071,54 @@ class AwApi(object):
         return ad_groups
 
     def criterion_operand(self, adgroup_resource, criterion, negative=False):
-        """One ``adGroupCriteria`` create operand for a keyword criterion,
-        or None for a criterion type the REST client does not port."""
-        if criterion.get('xsi_type') != KEYWORD_XSI:
+        """One ``adGroupCriteria`` create operand for a keyword,
+        demographic or audience criterion, or None for any other type."""
+        kind = criterion.get('xsi_type')
+        if kind == KEYWORD_XSI:
+            body = {'keyword': {'text': criterion['text'],
+                                'matchType': criterion['matchType']}}
+        elif kind in DEMOGRAPHIC_FIELDS:
+            body = {DEMOGRAPHIC_FIELDS[kind]: {'type': criterion['type']}}
+        elif kind in AUDIENCE_KINDS:
+            field, collection = AUDIENCE_KINDS[kind]
+            customer = adgroup_resource.split('/')[1]
+            body = {field: {field: f'customers/{customer}/{collection}/'
+                                   f"{criterion['id']}"}}
+        else:
             logging.warning('%s criteria are not ported to the REST client; '
-                            'skipped.', criterion.get('xsi_type'))
+                            'skipped.', kind)
             return None
         flag = {'negative': True} if negative else {'status': 'ENABLED'}
-        return {'adGroup': adgroup_resource, **flag,
-                'keyword': {'text': criterion['text'],
-                            'matchType': criterion['matchType']}}
+        return {'adGroup': adgroup_resource, **flag, **body}
+
+    def youtube_video_assets(self, video_ids):
+        """``{YouTube video id: asset resource name}``, reusing the
+        account's assets and creating the rest; a malformed id is dropped.
+
+        :raises ValueError: Google refused the read
+        """
+        ids = [video_id for video_id in dict.fromkeys(video_ids or [])
+               if re.fullmatch(r'[A-Za-z0-9_-]{6,20}', str(video_id))]
+        if not ids:
+            return {}
+        listed = ', '.join(f"'{video_id}'" for video_id in ids)
+        rows = self._search_rows(
+            'SELECT asset.resource_name, '
+            'asset.youtube_video_asset.youtube_video_id FROM asset '
+            "WHERE asset.type = 'YOUTUBE_VIDEO' AND "
+            f'asset.youtube_video_asset.youtube_video_id IN ({listed})')
+        found = {utl.dig(row, 'asset.youtubeVideoAsset.youtubeVideoId'):
+                 utl.dig(row, 'asset.resourceName') for row in rows}
+        missing = [video_id for video_id in ids if video_id not in found]
+        if missing:
+            body = utl.response_body(self.mutate_service('assets', [
+                {'type': 'YOUTUBE_VIDEO',
+                 'youtubeVideoAsset': {'youtubeVideoId': video_id}}
+                for video_id in missing], partial_failure=True))
+            found.update(zip(missing, [utl.dig(result, 'resourceName')
+                                       for result in body.get('results', [])]))
+        return {video_id: found[video_id] for video_id in ids
+                if found.get(video_id)}
 
     def add_targets(self, ag, service=AG_CRITERIA_SERVICE):
         """Post an ad group's keyword criteria in chunks with partial
@@ -1374,6 +1473,15 @@ class AdGroupUpload(object):
     affinity = 'affinity'
     in_market = 'in_market'
     match_types = 'keyword_match_types'
+    income_range = 'income_range'
+    parental_status = 'parental_status'
+    audience = 'audience'
+    custom_audience = 'custom_audience'
+    criterion_kinds = {age_range: 'AGE_RANGE', gender: 'GENDER',
+                       income_range: 'INCOME_RANGE',
+                       parental_status: 'PARENTAL_STATUS',
+                       audience: 'AUDIENCE',
+                       custom_audience: 'CUSTOM_AUDIENCE'}
     snapshot_cols = [status, bid_type, bid_val]
     live_bid_types = ('cpcBidMicros', 'cpmBidMicros', 'cpvBidMicros')
     live_fields = ('ad_group.id', 'ad_group.name', 'ad_group.cpc_bid_micros',
@@ -1414,10 +1522,15 @@ class AdGroupUpload(object):
         return df
 
     def apply_targets(self, df):
+        """Each row's named target lists, then its demographic and audience
+        cells (:func:`ad_group_criteria`), as its criteria."""
         targets = [self.keyword, self.placement, self.topic, self.affinity,
                    self.in_market]
-        negative_targets = [self.age_range, self.gender]
-        df = TargetConfig().load_targets(df, targets, negative_targets)
+        df = TargetConfig().load_targets(df, targets)
+        for row in df.to_dict(orient='records'):
+            targeted, excluded = ad_group_criteria(row, self.criterion_kinds)
+            row['target_dict'].extend(targeted)
+            row['negative_target_dict'].extend(excluded)
         return df
 
     def set_adgroup(self, adgroup_id):
@@ -1667,7 +1780,8 @@ class AdGroup(object):
                  'keyword', 'topic', 'placement', 'ag_dict', 'target_dict',
                  'negative_target_dict', 'id', 'cid', 'operand', 'parent',
                  'age_range', 'gender', 'affinity', 'in_market', 'bid_dict',
-                 'negative_keyword', 'keyword_match_types']
+                 'negative_keyword', 'keyword_match_types', 'income_range',
+                 'parental_status', 'audience', 'custom_audience']
 
     def __init__(self, ag_dict):
         self.name = None
@@ -1751,9 +1865,13 @@ class AdUpload(object):
     display_url = 'displayUrl'
     marketing_image = 'marketingImage'
     image = 'image'
+    long_headline = 'longHeadline'
+    call_to_action = 'callToAction'
+    video_id = 'youtubeVideoId'
     snapshot_cols = [type, headline1, headline2, headline3, description,
                      description2, final_url, display_url, track_url,
-                     final_url_suffix]
+                     final_url_suffix, long_headline, call_to_action,
+                     video_id]
     live_fields = ('ad_group_ad.ad.id', 'ad_group_ad.ad.name',
                    'ad_group_ad.ad.type', 'ad_group_ad.ad.final_urls',
                    'ad_group_ad.ad.tracking_url_template',
@@ -1761,7 +1879,8 @@ class AdUpload(object):
     live_ad_types = {'EXPANDED_TEXT_AD': 'ExpandedTextAd',
                      'RESPONSIVE_SEARCH_AD': 'responsiveSearchAd',
                      'RESPONSIVE_DISPLAY_AD': 'ResponsiveDisplayAd',
-                     'IMAGE_AD': 'ImageAd'}
+                     'IMAGE_AD': 'ImageAd',
+                     'VIDEO_RESPONSIVE_AD': VIDEO_RESPONSIVE_AD}
 
     @staticmethod
     def settings_from_live(fields):
@@ -1827,8 +1946,21 @@ class AdUpload(object):
                     self.config[k][img] = cu.get_id(
                         self.config[k][img], CreativeUpload.media_id)
 
+    def attach_video_assets(self, api):
+        """Set each video responsive ad row's ``videoAssets`` from its
+        YouTube video ids, creating the assets the account lacks."""
+        rows = [row for row in self.config.values()
+                if row.get(self.type) == VIDEO_RESPONSIVE_AD]
+        wanted = [utl.split_list(_id_text(row.get(self.video_id)))
+                  for row in rows]
+        assets = api.youtube_video_assets(
+            [video_id for ids in wanted for video_id in ids])
+        for row, ids in zip(rows, wanted):
+            row['videoAssets'] = [assets[i] for i in ids if i in assets]
+
     def upload_all_ads(self, api):
         cu = self.upload_all_creatives(api)
+        self.attach_video_assets(api)
         total_ad = str(len(self.config))
         results = []
         for idx, ad_id in enumerate(self.config):
@@ -1857,6 +1989,12 @@ class AdUpload(object):
             result['status'] = 'skipped_dep_missing'
             result['error_message'] = (
                 f'Ad group {ad.ad_group_name!r} not found in account')
+            return result
+        if ad.AdType == VIDEO_RESPONSIVE_AD and not ad.videoAssets:
+            result['status'] = 'failed'
+            result['error_message'] = (
+                f'Video ad {ad.name!r} names no YouTube video Google Ads '
+                'could find. Add its YouTube video id to the ad.')
             return result
         if ad.check_exists(api, cu):
             result['status'] = 'skipped_exists'
@@ -1888,6 +2026,9 @@ class Ad(object):
         self.AdType = None
         self.marketingImage = None
         self.image = None
+        self.callToAction = None
+        self.youtubeVideoId = None
+        self.videoAssets = None
         self.parent = None
         self.operand = None
         for k in ad_dict:
@@ -1955,6 +2096,18 @@ class Ad(object):
             ad_dict['image'] = {'mediaId': self.image}
             ad_dict['name'] = '{}'.format(self.name)
             ad_dict['displayUrl'] = '{}'.format(self.displayUrl)
+        if self.AdType == VIDEO_RESPONSIVE_AD:
+            texts = {'headlines': [self.headlinePart1, self.headlinePart2,
+                                   self.headlinePart3],
+                     'longHeadlines': [self.longHeadline],
+                     'descriptions': [self.description, self.description2],
+                     'callToActions': [self.callToAction]}
+            ad_dict = {field: [{'text': str(x)} for x in values
+                               if str(x or '').strip()]
+                       for field, values in texts.items()}
+            ad_dict['videos'] = [{'asset': x} for x in self.videoAssets or []]
+            ad_dict = {field: items for field, items in ad_dict.items()
+                       if items}
         if ad_dict:
             final_ad_dict[self.AdType] = ad_dict
         return final_ad_dict
