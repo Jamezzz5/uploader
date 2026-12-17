@@ -65,6 +65,7 @@ class FbApi(object):
     interest_exclude = 'interest-exclude'
     interest_narrow = 'interest-narrow'
     behavior = 'behavior'
+    behavior_narrow = 'behavior-narrow'
     fb_position_names = [
         'feed', 'right_hand_column', 'marketplace', 'video_feeds',
         'story', 'search', 'instream_video', 'facebook_reels',
@@ -789,10 +790,10 @@ class FbApi(object):
 
     @staticmethod
     def _narrowed(targeting, narrow):
-        """``targeting`` with the ``narrow`` interests ANDed on as their
-        own ``flexible_spec`` group after the base interests and
-        behaviors, so a person must match one of each; a saved
-        audience's own groups are kept."""
+        """``targeting`` with the ``narrow`` interests and behaviors ANDed
+        on as their own ``flexible_spec`` group after the base ones, so a
+        person must match one of each; a saved audience's own groups are
+        kept."""
         if not narrow:
             return targeting
         base = {key: targeting.pop(key) for key in (
@@ -843,7 +844,8 @@ class FbApi(object):
             elif target[0] == self.interest_narrow:
                 spec = narrow
                 found = self.target_search(['interest', target[1]])
-            elif target[0] == self.behavior:
+            elif target[0] in (self.behavior, self.behavior_narrow):
+                spec = narrow if target[0] == self.behavior_narrow else spec
                 key = Targeting.Field.behaviors
                 found = self.behavior_search(target[1])
             else:
@@ -1450,6 +1452,8 @@ class AdSetUpload(object):
                               *(spec.get('behaviors') or [])]),
             (FbApi.interest_narrow, [row for extra in narrowing
                                      for row in extra.get('interests') or []]),
+            (FbApi.behavior_narrow, [row for extra in narrowing
+                                     for row in extra.get('behaviors') or []]),
             (FbApi.interest_exclude,
              (targeting.get('exclusions') or {}).get('interests')))
         tokens = []

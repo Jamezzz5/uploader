@@ -161,6 +161,15 @@ def _populate_dcm_result(result, response):
         result, body, getattr(response, 'status_code', None))
 
 
+def ad_time(value, end=False):
+    """An ad flight cell as the UTC instant CM360 takes, ``''`` when blank
+    or unreadable; a bare end date serves through 23:59:59 Pacific."""
+    try:
+        return utl.flight_utc(value, end_of_day=end).isoformat()
+    except utl.FLIGHT_TIME_ERRORS:
+        return ''
+
+
 def _to_dcm_date(col, value):
     """Normalize a spreadsheet value to CM360's date format."""
     parsed = pd.to_datetime(str(value), errors='coerce')
@@ -578,10 +587,10 @@ class DcApi(object):
             if col in DATE_UPDATE_COLS:
                 dates[fields[col]] = _to_dcm_date(col, value)
             elif object_level == 'Ad' and col in ('startTime', 'endTime'):
-                stamp = pd.to_datetime(value, errors='coerce', utc=True)
-                if pd.isna(stamp):
+                stamp = ad_time(value, end=col == 'endTime')
+                if not stamp:
                     raise ValueError('Enter a valid ad flight date and time.')
-                body[fields[col]] = stamp.isoformat()
+                body[fields[col]] = stamp
             else:
                 body[fields[col]] = str(value)
         if not body and not dates:
@@ -995,14 +1004,14 @@ class PlacementUpload(object):
 
     @staticmethod
     def settings_from_live(fields):
-        """The live placement's compatibility, payment source and first
-        tag format as level-file cells; site, size and pricing are each
+        """The live placement's compatibility, payment source and tag
+        formats as level-file cells; site, size and pricing are each
         placement's own."""
         pu = PlacementUpload
         return utl.live_settings({
             pu.compatibility: fields.get('compatibility'),
             pu.paymentSource: fields.get('paymentSource'),
-            pu.tagFormats: utl.dig(fields, 'tagFormats.0')})
+            pu.tagFormats: utl.join_list(fields.get('tagFormats'))})
 
     @staticmethod
     def urls_from_live(fields):
@@ -1193,7 +1202,7 @@ class Placement(object):
                 'width': '{}'.format(self.width)
             },
             'paymentSource': '{}'.format(self.paymentSource),
-            'tagFormats': ['{}'.format(self.tagFormats)],
+            'tagFormats': utl.split_list(self.tagFormats),
             'pricingSchedule': {
                 'startDate': '{}'.format(self.startDate),
                 'endDate': '{}'.format(self.endDate),
@@ -1375,10 +1384,9 @@ class AdUpload(object):
             return False
         df = utl.read_excel(file_name)
         df = df.dropna(subset=[self.name]).fillna('')
-        df = utl.data_to_type(
-            df, date_col=[self.startTime, self.endTime])
         for col in [self.startTime, self.endTime]:
-            df[col] = df[col].dt.strftime('%Y-%m-%dT%H:%M:%S-07:00')
+            df[col] = [ad_time(value, end=col == self.endTime)
+                       for value in df[col]]
         self.config = df.to_dict(orient='index')
         return True
 
