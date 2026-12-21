@@ -1051,8 +1051,8 @@ class RedditApi(object):
                 'Check Creative, Destination URL, Display URL and Profile, '
                 'then push again.')
         fields = {'post_id': str(post.id)}
-        if ad.destination_url:
-            fields['click_url'] = str(ad.destination_url)
+        if click_url := ad.click_url():
+            fields['click_url'] = click_url
         return fields
 
     def live_targeting(self, platform_id, row):
@@ -1652,8 +1652,8 @@ class Ad(object):
             'post_id': str(self.postId),
             'configured_status': str(self.configured_status or 'PAUSED'),
         }
-        if self.destination_url:
-            d['click_url'] = str(self.destination_url)
+        if click_url := self.click_url():
+            d['click_url'] = click_url
         trackers = tracking.fields({column: getattr(self, column)
                                     for column, _ in tracking.EVENTS})
         if trackers['event_trackers']:
@@ -1661,6 +1661,13 @@ class Ad(object):
         if self.profileId:
             d['profile_id'] = str(self.profileId)
         return d
+
+    def click_url(self):
+        """The ad's destination, or a carousel's first card's."""
+        url = str(self.destination_url or '')
+        if post_type(self.post_type) == CAROUSEL_POST_TYPE:
+            return url.split('|')[0].strip()
+        return url
 
     def check_exists(self, api):
         found = api.get_id(api.ensure_id_dict(
@@ -1674,6 +1681,7 @@ class Ad(object):
 
 POST_TYPE_WORDS = {'STATIC': 'IMAGE'}
 MEDIA_POST_TYPES = ('IMAGE', 'VIDEO')
+CAROUSEL_POST_TYPE = 'CAROUSEL'
 
 
 def post_type(value, derived=''):
@@ -1683,6 +1691,26 @@ def post_type(value, derived=''):
     if derived in MEDIA_POST_TYPES and word in MEDIA_POST_TYPES:
         return derived
     return word or derived or 'IMAGE'
+
+
+def carousel_cards(cell):
+    """The card media a carousel's ``creative`` cell lists, in order."""
+    return utl.pipe_list(cell)
+
+
+def per_card(cell, count, label):
+    """``cell`` as one value per card: one value serves every card, a
+    ``|`` list matches them in order, and any other count is refused."""
+    if count < 2:
+        return [str(cell or '')]
+    parts = [part.strip() for part in str(cell or '').split('|')]
+    if len(parts) == 1:
+        return parts * count
+    if len(parts) != count:
+        raise ValueError(
+            f'Give one {label} for all {count} carousel cards, or one for '
+            f'each card in order; this ad has {len(parts)}.')
+    return parts
 
 
 class Post(object):
@@ -1737,6 +1765,9 @@ class Post(object):
         return False
 
     def create(self, api):
+        if post_type(self.post_type) == CAROUSEL_POST_TYPE:
+            self.create_carousel(api)
+            return
         thumb_url = ''
         if self.thumbnail:
             thumb_url, thumb_type = api.resolve_asset_media(
@@ -1768,7 +1799,30 @@ class Post(object):
                 raise ValueError(
                     'Choose a Cover Image, or upload the video on Creative '
                     'to make its cover automatically.')
-        payload = self.create_post_dict(ptype, media_url, thumb_url)
+        self.submit(api, self.create_post_dict(ptype, media_url, thumb_url))
+
+    def create_carousel(self, api):
+        """Make the carousel post of the creative cell's cards; a card
+        that does not resolve, or no destination, logs and makes none."""
+        cards = carousel_cards(self.name)
+        media = [api.resolve_asset_media(self.profileId, card)[0]
+                 for card in cards]
+        unresolved = [card for card, url in zip(cards, media) if not url]
+        if unresolved or not media:
+            logging.warning(
+                'Reddit carousel card %r did not resolve to a media url '
+                '(asset-library asset name or direct url); post not '
+                'created.', (unresolved or [self.name])[0])
+            return
+        if not self.destination_url:
+            logging.warning(
+                'Reddit CAROUSEL post %r needs a destination_url; post '
+                'not created.', self.name)
+            return
+        self.submit(api, self.create_post_dict(CAROUSEL_POST_TYPE, media))
+
+    def submit(self, api, payload):
+        """Reuse the live post ``payload`` matches, else create it."""
         if self.resolve_existing(api, payload):
             return
         result = utl.new_result('Post', self.name, CHANNEL)
@@ -1781,16 +1835,19 @@ class Post(object):
                             self.name, result['error_message'])
 
     def create_post_dict(self, post_type, media_url, thumb_url=''):
-        """Put the optional display URL on the content, beside its link."""
-        content = {'media_url': str(media_url),
-                   'call_to_action': _to_cta(self.call_to_action)}
-        if self.destination_url:
-            content['destination_url'] = str(self.destination_url)
-        if self.display_url:
-            content['display_url'] = str(self.display_url)
+        """The post body with one content item per media URL, each with
+        its own destination and display URL where the cells list them."""
+        media = media_url if isinstance(media_url, list) else [media_url]
+        links = per_card(self.destination_url, len(media), 'Destination URL')
+        shown = per_card(self.display_url, len(media), 'Display URL')
+        content = [{'media_url': str(url),
+                    'call_to_action': _to_cta(self.call_to_action),
+                    **({'destination_url': link} if link else {}),
+                    **({'display_url': display} if display else {})}
+                   for url, link, display in zip(media, links, shown)]
         d = {'type': str(post_type),
              'headline': str(self.headline or self.name or ''),
-             'content': [content]}
+             'content': content}
         if thumb_url:
             d['thumbnail_url'] = str(thumb_url)
         return d

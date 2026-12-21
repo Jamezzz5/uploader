@@ -15,6 +15,8 @@ import datetime as dt
 from requests_oauthlib import OAuth2Session
 from urllib3.exceptions import ConnectionError, NewConnectionError
 import uploader.upload.utils as utl
+from uploader.upload.utils import cell_text
+from uploader.upload.utils import pipe_list
 
 aw_path = 'aw'
 config_path = os.path.join(utl.config_file_path, aw_path)
@@ -38,23 +40,177 @@ CRITERIA_KINDS = {
                  'field': 'languageConstant',
                  'collection': 'languageConstants'},
 }
-DEMOGRAPHIC_VALUES = {
-    'AGE_RANGE': ('AGE_RANGE_18_24', 'AGE_RANGE_25_34', 'AGE_RANGE_35_44',
-                  'AGE_RANGE_45_54', 'AGE_RANGE_55_64', 'AGE_RANGE_65_UP',
-                  'AGE_RANGE_UNDETERMINED'),
-    'GENDER': ('MALE', 'FEMALE', 'UNDETERMINED'),
-    'INCOME_RANGE': ('INCOME_RANGE_0_50', 'INCOME_RANGE_50_60',
-                     'INCOME_RANGE_60_70', 'INCOME_RANGE_70_80',
-                     'INCOME_RANGE_80_90', 'INCOME_RANGE_90_UP',
-                     'INCOME_RANGE_UNDETERMINED'),
-    'PARENTAL_STATUS': ('PARENT', 'NOT_A_PARENT', 'UNDETERMINED'),
-}
-DEMOGRAPHIC_FIELDS = {'AGE_RANGE': 'ageRange', 'GENDER': 'gender',
-                      'INCOME_RANGE': 'incomeRange',
-                      'PARENTAL_STATUS': 'parentalStatus'}
-AUDIENCE_KINDS = {'AUDIENCE': ('audience', 'audiences'),
-                  'CUSTOM_AUDIENCE': ('customAudience', 'customAudiences')}
-VIDEO_RESPONSIVE_AD = 'videoResponsiveAd'
+DEVICE_TYPES = ('MOBILE', 'TABLET', 'DESKTOP', 'CONNECTED_TV')
+DEVICE_SEP = '::'
+FREQ_CAP_SEP = ';'
+FREQ_EVENT_DEFAULT = 'IMPRESSION'
+NAMED_AD_TYPES = (
+    'DisplayUploadAd', 'ImageAd', 'LegacyAppInstallAd',
+    'ShoppingComparisonListingAd', 'VideoAd', 'VideoResponsiveAd',
+    'DemandGenMultiAssetAd', 'DemandGenCarouselAd',
+    'DemandGenVideoResponsiveAd', 'DemandGenProductAd')
+VIDEO_AD = 'VIDEO_RESPONSIVE_AD'
+DEMAND_GEN_VIDEO_AD = 'DEMAND_GEN_VIDEO_RESPONSIVE_AD'
+DEMAND_GEN_IMAGE_AD = 'DEMAND_GEN_MULTI_ASSET_AD'
+AD_TYPES = (
+    ('EXPANDED_TEXT_AD', 'ExpandedTextAd', 'ExpandedTextAd'),
+    ('RESPONSIVE_SEARCH_AD', 'responsiveSearchAd', 'responsiveSearchAd'),
+    ('RESPONSIVE_DISPLAY_AD', 'ResponsiveDisplayAd', 'ResponsiveDisplayAd'),
+    ('IMAGE_AD', 'ImageAd', 'ImageAd'),
+    (VIDEO_AD, VIDEO_AD, 'videoResponsiveAd'),
+    (DEMAND_GEN_VIDEO_AD, DEMAND_GEN_VIDEO_AD, 'demandGenVideoResponsiveAd'),
+    (DEMAND_GEN_IMAGE_AD, DEMAND_GEN_IMAGE_AD, 'demandGenMultiAssetAd'))
+AD_TYPE_CELLS = {live: cell for live, cell, _key in AD_TYPES}
+AD_TYPE_KEYS = {cell: key for _live, cell, key in AD_TYPES}
+ASSET_AD_TYPES = (VIDEO_AD, DEMAND_GEN_VIDEO_AD, DEMAND_GEN_IMAGE_AD)
+NO_FILE_AD_TYPES = ('responsiveSearchAd', 'ExpandedTextAd', *ASSET_AD_TYPES)
+DEMAND_GEN_AD_TYPES = (DEMAND_GEN_VIDEO_AD, DEMAND_GEN_IMAGE_AD)
+YOUTUBE_VIDEO = 'YOUTUBE_VIDEO'
+CALL_TO_ACTION = 'CALL_TO_ACTION'
+CALL_TO_ACTION_VALUE = re.compile(r'[A-Z][A-Z_]*')
+HELD_ASSETS = {
+    YOUTUBE_VIDEO: ('youtube_video_asset.youtube_video_id',
+                    'youtubeVideoAsset', 'youtubeVideoId'),
+    CALL_TO_ACTION: ('call_to_action_asset.call_to_action',
+                     'callToActionAsset', 'callToAction')}
+DEMAND_GEN = 'DEMAND_GEN'
+DEMAND_GEN_BIDDING = {
+    'MAXIMIZE_CONVERSIONS': ('maximizeConversions', 'targetCpaMicros',
+                             True, False),
+    'MAXIMIZE_CONVERSION_VALUE': ('maximizeConversionValue', 'targetRoas',
+                                  False, False),
+    'TARGET_CPA': ('targetCpa', 'targetCpaMicros', True, True),
+    'TARGET_ROAS': ('targetRoas', 'targetRoas', False, True),
+    'TARGET_SPEND': ('targetSpend', 'cpcBidCeilingMicros', True, False),
+    'TARGET_CPC': ('targetCpc', 'targetCpcMicros', True, True)}
+TOTAL_BUDGET = 'TOTAL'
+BUDGET_PERIODS = ('DAILY', TOTAL_BUDGET)
+DEMAND_GEN_CHANNELS = {
+    'YOUTUBE_IN_STREAM': 'youtubeInStream', 'YOUTUBE_IN_FEED': 'youtubeInFeed',
+    'YOUTUBE_SHORTS': 'youtubeShorts', 'DISCOVER': 'discover',
+    'GMAIL': 'gmail', 'DISPLAY': 'display'}
+ALL_CHANNELS = 'ALL_CHANNELS'
+CHANNEL_STRATEGIES = {
+    ALL_CHANNELS: (), 'ALL_OWNED_AND_OPERATED_CHANNELS': tuple(
+        name for name in DEMAND_GEN_CHANNELS if name != 'DISPLAY')}
+DEMAND_GEN_CAMPAIGN_PLACES = (
+    'Demand Gen campaigns take their locations and languages on each ad '
+    'group. Clear Location and Language on the Campaign tab and set Ad '
+    'Group Locations and Ad Group Languages on the Adset tab.')
+DEMAND_GEN_ONLY_CELLS = (
+    'Ad Group Locations, Ad Group Languages and Demand Gen Channels are '
+    'for ad groups in a Demand Gen campaign. Clear them on the Adset tab, '
+    'or set locations and languages on the Campaign tab.')
+DEMAND_GEN_OBSERVATION = (
+    'A Demand Gen ad group always serves to its audiences. Clear Audience '
+    'Mode on the Adset tab.')
+DEMOGRAPHICS = {
+    'age_range': ('ageRange', 'AGE_RANGE', (
+        'AGE_RANGE_18_24', 'AGE_RANGE_25_34', 'AGE_RANGE_35_44',
+        'AGE_RANGE_45_54', 'AGE_RANGE_55_64', 'AGE_RANGE_65_UP',
+        'AGE_RANGE_UNDETERMINED')),
+    'gender': ('gender', 'GENDER', ('MALE', 'FEMALE', 'UNDETERMINED')),
+    'income_range': ('incomeRange', 'INCOME_RANGE', (
+        'INCOME_RANGE_0_50', 'INCOME_RANGE_50_60', 'INCOME_RANGE_60_70',
+        'INCOME_RANGE_70_80', 'INCOME_RANGE_80_90', 'INCOME_RANGE_90_UP',
+        'INCOME_RANGE_UNDETERMINED')),
+    'parental_status': ('parentalStatus', 'PARENTAL_STATUS', (
+        'PARENT', 'NOT_A_PARENT', 'UNDETERMINED'))}
+SHEET_LIST_COLUMNS = ('age_range', 'gender')
+AUDIENCE_SEP = '::'
+AUDIENCES = {
+    'userlist': ('userList', 'USER_LIST', 'userList', 'userLists'),
+    'interest': ('userInterest', 'USER_INTEREST', 'userInterestCategory',
+                 'userInterests'),
+    'custom': ('customAudience', 'CUSTOM_AUDIENCE', 'customAudience',
+               'customAudiences'),
+    'combined': ('combinedAudience', 'COMBINED_AUDIENCE',
+                 'combinedAudience', 'combinedAudiences'),
+    'audience': ('audience', 'AUDIENCE', 'audience', 'audiences')}
+CRITERION_KINDS = {
+    **{spec[1]: kind for kind, spec
+       in {**DEMOGRAPHICS, **AUDIENCES}.items()},
+    **{spec['type']: kind for kind, spec in CRITERIA_KINDS.items()}}
+AUDIENCE_MODES = {'TARGETING': False, 'OBSERVATION': True}
+AUDIENCE_DIMENSION = 'AUDIENCE'
+
+
+def _snake(name):
+    """A REST field name as GAQL spells it (``userList``, ``user_list``)."""
+    return ''.join(f'_{char.lower()}' if char.isupper() else char
+                   for char in name)
+
+
+def _enum_word(value):
+    """A cell as Google spells an enum value: upper case, ``_`` joined."""
+    return '_'.join(str(value or '').upper().split())
+
+
+def _last_id(resource):
+    """The id that ends a resource name such as ``customers/1/x/2``."""
+    return str(resource or '').rsplit('/', 1)[-1]
+
+
+HELD_CRITERION_FIELDS = (
+    *(f'ad_group_criterion.{_snake(field)}.type'
+      for field, _type, _values in DEMOGRAPHICS.values()),
+    *(f'ad_group_criterion.{_snake(field)}.{_snake(key)}'
+      for field, _type, key, _collection in AUDIENCES.values()))
+PLACE_CRITERION_FIELDS = {
+    kind: f"ad_group_criterion.{kind}.{_snake(spec['field'])}"
+    for kind, spec in CRITERIA_KINDS.items()}
+
+
+def takes_name(ad_type):
+    """Whether Google holds a name for this ``AdType``, however the cell
+    spells it."""
+    ad_type = str(ad_type or '')
+    ad_type = AD_TYPE_KEYS.get(ad_type, ad_type)
+    return f'{ad_type[:1].upper()}{ad_type[1:]}' in NAMED_AD_TYPES
+
+
+def device_bids(value):
+    """``[(device, multiplier)]`` from a Device Bid Adjustments cell of
+    ``|`` separated ``DEVICE::multiplier``, 0 never serving there."""
+    bids = {}
+    for part in pipe_list(value):
+        device, _, number = part.partition(DEVICE_SEP)
+        device = _enum_word(device)
+        try:
+            multiplier = float(number)
+        except ValueError:
+            multiplier = None
+        if device not in DEVICE_TYPES or multiplier is None or not (
+                multiplier == 0 or 0.1 <= multiplier <= 10):
+            raise ValueError(
+                f'Device Bid Adjustments "{part}" is not a device and '
+                'multiplier Google Ads takes. Use one of '
+                f'{", ".join(DEVICE_TYPES)}, then {DEVICE_SEP}, then 0 or '
+                f'a number from 0.1 to 10, such as MOBILE{DEVICE_SEP}0.9.')
+        if bids.setdefault(device, multiplier) != multiplier:
+            raise ValueError(
+                f'Device Bid Adjustments names {device} twice. Keep one '
+                'multiplier for it.')
+    return list(bids.items())
+
+
+def frequency_cap(parts):
+    """One ``FrequencyCapEntry`` from a cap's ``cap|unit|level[|length
+    [|event]]`` parts, length 1 and an impression by default."""
+    parts = [str(part).strip() for part in parts]
+    amount, unit, level, length, event = (parts + [''] * 5)[:5]
+    length = length or '1'
+    if not (amount.isdigit() and length.isdigit() and unit and level):
+        raise ValueError(
+            f'Frequency Cap "{"|".join(parts)}" is not '
+            'cap|unit|level|length, such as 5|DAY|ADGROUP|1. Separate '
+            f'several caps with a {FREQ_CAP_SEP} character.')
+    level = level.upper()
+    key = {'eventType': event.upper() or FREQ_EVENT_DEFAULT,
+           'timeUnit': unit.upper(),
+           'level': 'AD_GROUP' if level == 'ADGROUP' else level,
+           'timeLength': int(length)}
+    return {'key': key, 'cap': int(amount)}
 
 
 def criteria_tokens(value):
@@ -71,6 +227,260 @@ def criteria_tokens(value):
         if name:
             tokens.append((name, excluded))
     return tokens
+
+
+def audience_tokens(value):
+    """``[(kind, id, excluded)]`` from an Audiences cell of ``|``
+    separated ``kind::id``, a leading ``-`` excluding that one."""
+    tokens = {}
+    for part in pipe_list(value):
+        excluded = part.startswith('-')
+        kind, _, audience_id = (part[1:] if excluded else part).partition(
+            AUDIENCE_SEP)
+        kind, audience_id = kind.strip().lower(), audience_id.strip()
+        if kind not in AUDIENCES or not audience_id.isdigit():
+            raise ValueError(
+                f'Audiences "{part}" is not an audience Google Ads takes. '
+                f'Use one of {", ".join(AUDIENCES)}, then {AUDIENCE_SEP}, '
+                f'then its id in this account, such as userlist'
+                f'{AUDIENCE_SEP}123. Put - in front to exclude it.')
+        if tokens.setdefault((kind, audience_id), excluded) != excluded:
+            raise ValueError(
+                f'Audiences "{part}" is both targeted and excluded. Keep '
+                'one of the two.')
+    return [(kind, audience_id, excluded)
+            for (kind, audience_id), excluded in tokens.items()]
+
+
+def audience_cell(tokens):
+    """The Audiences cell :func:`audience_tokens` reads as ``tokens``."""
+    return '|'.join(
+        f'{"-" if excluded else ""}{kind}{AUDIENCE_SEP}{audience_id}'
+        for kind, audience_id, excluded in tokens)
+
+
+def demographic_values(column, value):
+    """The enum values a demographic cell lists, in Google's order, or
+    None when a part is not one of them."""
+    known = DEMOGRAPHICS[column][2]
+    picked = {_enum_word(part) for part in pipe_list(value)}
+    if picked - set(known):
+        return None
+    return [item for item in known if item in picked]
+
+
+def names_sheet_list(column, value, sheet_lists=()):
+    """Whether a demographic cell names a list of the target sheet rather
+    than Google's own values; the sheet wins a name both could claim."""
+    if column not in SHEET_LIST_COLUMNS:
+        return False
+    return (str(value or '').strip() in sheet_lists
+            or demographic_values(column, value) is None)
+
+
+def demographic_exclusions(column, value, sheet_lists=()):
+    """The enum values to exclude so the ad group reaches only those its
+    cell lists; none for a blank cell or a sheet list."""
+    if names_sheet_list(column, value, sheet_lists):
+        return []
+    known = DEMOGRAPHICS[column][2]
+    picked = demographic_values(column, value)
+    if picked is None:
+        label = column.replace('_', ' ').title()
+        raise ValueError(
+            f'{label} "{value}" is not a list of values Google Ads '
+            f'takes. Use any of {", ".join(known)}, with | between them.')
+    return [item for item in known if picked and item not in picked]
+
+
+def held_criteria(row, sheet_lists=()):
+    """``(targeted, excluded)`` ``{'kind', 'value'}`` criteria from an ad
+    group row's Audiences and demographic cells."""
+    targeted, excluded = [], []
+    for kind, audience_id, out in audience_tokens(
+            row.get(AdGroupUpload.audiences)):
+        (excluded if out else targeted).append(
+            {'kind': kind, 'value': audience_id})
+    for column in DEMOGRAPHICS:
+        excluded += [
+            {'kind': column, 'value': value} for value
+            in demographic_exclusions(column, row.get(column), sheet_lists)]
+    return targeted, excluded
+
+
+def _held_criterion(adgroup_resource, kind, value, negative=False):
+    """One ``AdGroupCriterion`` to create: a demographic value, an
+    audience, or a Demand Gen ad group's location or language."""
+    customer = adgroup_resource.split('/')[1]
+    if kind in CRITERIA_KINDS:
+        return _criterion(customer, '', kind, value, negative,
+                          _last_id(adgroup_resource))
+    if kind in DEMOGRAPHICS:
+        body = {DEMOGRAPHICS[kind][0]: {'type': value}}
+    else:
+        field, _type, key, collection = AUDIENCES[kind]
+        body = {field: {key: f'customers/{customer}/{collection}/{value}'}}
+    flag = {'negative': True} if negative else {'status': 'ENABLED'}
+    return {'adGroup': adgroup_resource, **flag, **body}
+
+
+def live_criterion(criterion):
+    """``(kind, value)`` of a live ``AdGroupCriterion`` the ad group
+    columns hold, or None for any other."""
+    kind = CRITERION_KINDS.get(criterion.get('type'))
+    if kind in DEMOGRAPHICS:
+        value = (criterion.get(DEMOGRAPHICS[kind][0]) or {}).get('type')
+    elif kind in CRITERIA_KINDS:
+        value = _last_id((criterion.get(kind) or {}).get(
+            CRITERIA_KINDS[kind]['field']))
+    elif kind:
+        field, _type, key, _collection = AUDIENCES[kind]
+        value = _last_id((criterion.get(field) or {}).get(key))
+    else:
+        return None
+    return (kind, value) if value else None
+
+
+def audience_mode(value):
+    """An Audience Mode cell as one of :data:`AUDIENCE_MODES`, or ''."""
+    text = _enum_word(value)
+    if not text or text == 'NAN':
+        return ''
+    if text not in AUDIENCE_MODES:
+        raise ValueError(
+            f'Audience Mode "{value}" is not one of '
+            f'{", ".join(AUDIENCE_MODES)}.')
+    return text
+
+
+def audience_restrictions(mode, others=()):
+    """An ad group's ``targetingSetting``: the ``others`` restrictions,
+    then the audience one ``mode`` asks for."""
+    restrictions = [restriction for restriction in others if restriction.get(
+        'targetingDimension') != AUDIENCE_DIMENSION]
+    if mode:
+        restrictions.append({'targetingDimension': AUDIENCE_DIMENSION,
+                             'bidOnly': AUDIENCE_MODES[mode]})
+    return {'targetRestrictions': restrictions}
+
+
+def live_audience_mode(setting):
+    """The Audience Mode cell for a live ad group's ``targetingSetting``."""
+    for restriction in (setting or {}).get('targetRestrictions') or []:
+        if restriction.get('targetingDimension') == AUDIENCE_DIMENSION:
+            return ('OBSERVATION' if restriction.get('bidOnly')
+                    else 'TARGETING')
+    return ''
+
+
+def is_demand_gen(channel):
+    """Whether a channel type cell or value names a Demand Gen campaign."""
+    return _enum_word(cell_text(channel)) == DEMAND_GEN
+
+
+def _bid_value(name, value, money):
+    """A bid strategy's typed target, money in micros and a ROAS as the
+    ratio itself."""
+    try:
+        amount = Decimal(str(value).replace(',', ''))
+    except InvalidOperation:
+        amount = None
+    if amount is None or not amount.is_finite() or amount <= 0:
+        raise ValueError(
+            f'Bidding Strategy {name}|{value} needs a number above zero '
+            f'after the |, such as {name}|5.')
+    return _update_micros(amount) if money else float(amount)
+
+
+def demand_gen_bidding(strategy):
+    """The ``Campaign`` field a Demand Gen ``STRATEGY[|target]`` cell, or
+    its ``|`` parts, sets; a money target goes in micros."""
+    parts = (strategy.split('|') if isinstance(strategy, str)
+             else list(strategy or []))
+    parts = [cell_text(part) for part in parts] + ['', '']
+    name = _enum_word(parts[0])
+    if name not in DEMAND_GEN_BIDDING:
+        raise ValueError(
+            f'Demand Gen campaigns bid with {", ".join(DEMAND_GEN_BIDDING)}'
+            f', not {name or "a blank strategy"}. Change Bidding Strategy '
+            'on the Campaign tab.')
+    field, key, money, required = DEMAND_GEN_BIDDING[name]
+    if not parts[1]:
+        if required:
+            raise ValueError(
+                f'Bidding Strategy {name} needs its target after a |, such '
+                f'as {name}|5.')
+        return {field: {}}
+    return {field: {key: _bid_value(name, parts[1], money)}}
+
+
+def demand_gen_bid_cell(strategy_type, campaign):
+    """The Bidding Strategy cell for a live Demand Gen campaign's
+    strategy and target, the inverse of :func:`demand_gen_bidding`."""
+    spec = DEMAND_GEN_BIDDING.get(strategy_type)
+    if not spec:
+        return strategy_type or ''
+    field, key, money, _required = spec
+    value = (campaign.get(field) or {}).get(key)
+    if not value:
+        return strategy_type
+    amount = Decimal(str(value)) / (1000000 if money else 1)
+    return f'{strategy_type}|{amount.normalize():f}'
+
+
+DEMAND_GEN_BID_FIELDS = tuple(dict.fromkeys(
+    f'campaign.{_snake(field)}.{_snake(key)}'
+    for field, key, _money, _required in DEMAND_GEN_BIDDING.values()))
+
+
+def channel_controls(value):
+    """The ``demandGenAdGroupSettings`` for a Demand Gen Channels cell,
+    None for a blank cell, which leaves every channel on."""
+    picked = {_enum_word(part) for part in pipe_list(value)}
+    unknown = sorted(picked - set(DEMAND_GEN_CHANNELS))
+    if unknown:
+        raise ValueError(
+            f'Demand Gen Channels "{"|".join(unknown)}" is not a channel '
+            f'Google Ads offers. Use any of '
+            f'{", ".join(DEMAND_GEN_CHANNELS)}, with | between them.')
+    if not picked:
+        return None
+    return {'channelControls': {'selectedChannels': {
+        field: name in picked for name, field in DEMAND_GEN_CHANNELS.items()}}}
+
+
+def live_channel_controls(settings):
+    """The Demand Gen Channels cell for a live ad group's
+    ``demandGenAdGroupSettings``, blank for every channel."""
+    controls = (settings or {}).get('channelControls') or {}
+    strategy = controls.get('channelStrategy')
+    if strategy in CHANNEL_STRATEGIES:
+        return '|'.join(CHANNEL_STRATEGIES[strategy])
+    selected = controls.get('selectedChannels') or {}
+    return '|'.join(name for name, field in DEMAND_GEN_CHANNELS.items()
+                    if selected.get(field))
+
+
+DEMAND_GEN_CHANNEL_FIELDS = (
+    'ad_group.demand_gen_ad_group_settings.channel_controls.'
+    'channel_strategy', *(
+        'ad_group.demand_gen_ad_group_settings.channel_controls.'
+        f'selected_channels.{_snake(field)}'
+        for field in DEMAND_GEN_CHANNELS.values()))
+
+
+def unnamed_ad_name(group_name, ad_id):
+    """The uploader name of an ad Google holds no name for."""
+    return f'{group_name} ad {ad_id}'
+
+
+def unnamed_ad_id(group_name, name):
+    """The ad id in a name :func:`unnamed_ad_name` gave an ad of
+    ``group_name``, or ``''``."""
+    prefix = unnamed_ad_name(group_name, '')
+    name = str(name or '')
+    ad_id = name[len(prefix):] if name.startswith(prefix) else ''
+    return ad_id if ad_id.isdigit() else ''
 
 
 def expand_named_lists(value, sheet):
@@ -97,64 +507,34 @@ def unknown_criteria_message(names):
 
 def _gaql_text(value):
     """``value`` as a GAQL string literal, or None when it holds both
-    quote marks and cannot be quoted."""
+    quote marks or a backslash, which would escape the closing quote."""
+    if '\\' in value:
+        return None
     for quote in ("'", '"'):
         if quote not in value:
             return f'{quote}{value}{quote}'
     return None
 
 
-def _criterion(customer, campaign, kind, criterion_id, excluded):
-    """One ``CampaignCriterion`` to create."""
+def _criterion(customer, campaign, kind, criterion_id, excluded,
+               adgroup=''):
+    """One ``CampaignCriterion`` to create, or with ``adgroup`` the
+    ``AdGroupCriterion`` a Demand Gen ad group holds."""
     spec = CRITERIA_KINDS[kind]
-    body = {'campaign': f'customers/{customer}/campaigns/{campaign}',
+    parent = ({'adGroup': f'customers/{customer}/adGroups/{adgroup}'}
+              if adgroup else
+              {'campaign': f'customers/{customer}/campaigns/{campaign}'})
+    body = {**parent,
             kind: {spec['field']: f"{spec['collection']}/{criterion_id}"}}
     if excluded:
         body['negative'] = True
     return body
 
 
-def demographic_value(kind, token):
-    """Google's spelling of a demographic token of ``kind`` given as the
-    enum or a friendlier form (``18-24``, ``65+``, ``Not a parent``)."""
-    text = str(token or '').strip().upper().replace('+', '_UP')
-    text = '_'.join(text.replace('-', ' ').split())
-    values = DEMOGRAPHIC_VALUES[kind]
-    return next((value for value in (text, f'{kind}_{text}')
-                 if value in values), None)
-
-
-def _id_text(value):
-    """A cell as text, without the ``.0`` of an id read as a number."""
-    if isinstance(value, float) and value.is_integer():
-        value = int(value)
-    return '' if value is None else str(value)
-
-
-def ad_group_criteria(row, columns):
-    """``(targeted, excluded)`` criteria from a row's ``columns`` cells:
-    a demographic cell excludes the rest of its type, an audience cell
-    targets its ids.
-
-    :raises ValueError: a demographic value Google does not have
-    """
-    targeted, excluded = [], []
-    for column, kind in columns.items():
-        tokens = utl.split_list(_id_text(row.get(column)))
-        if kind in AUDIENCE_KINDS:
-            targeted += [{'xsi_type': kind, 'id': token} for token in tokens]
-            continue
-        picked = {token: demographic_value(kind, token) for token in tokens}
-        unknown = [token for token, value in picked.items() if not value]
-        if unknown:
-            raise ValueError(
-                f'The {column.replace("_", " ")} cell holds '
-                f'{", ".join(unknown)}, which Google Ads does not offer. '
-                f'Use {", ".join(DEMOGRAPHIC_VALUES[kind])}.')
-        excluded += [{'xsi_type': kind, 'type': value}
-                     for value in DEMOGRAPHIC_VALUES[kind]
-                     if picked and value not in picked.values()]
-    return targeted, excluded
+def _device_criterion(customer, campaign, device, multiplier):
+    """One ``CampaignCriterion`` to create: a device's bid adjustment."""
+    return {'campaign': f'customers/{customer}/campaigns/{campaign}',
+            'device': {'type': device}, 'bidModifier': multiplier}
 
 
 def geo_target_type(value):
@@ -264,10 +644,11 @@ def tracking_urls(obj):
         'url_suffix': obj.get('finalUrlSuffix')})
 
 
-def _populate_aw_result(result, r):
+def _populate_aw_result(result, r, kind=''):
     """Fill ``result`` with platform_id / status / error from a Google
     Ads ``mutate`` response. ``r`` is the ``requests.Response``
-    returned by ``AwApi.mutate_service``.
+    returned by ``AwApi.mutate_service``, or a ``googleAds:mutate``'s
+    ``kind`` result.
     """
     body = utl.response_body(r)
     if 'error' in body:
@@ -277,6 +658,10 @@ def _populate_aw_result(result, r):
             err.get('code'))
         return
     rows = body.get('results') or []
+    if kind:
+        rows = [response[kind] for response
+                in body.get('mutateOperationResponses') or []
+                if (response or {}).get(kind)]
     if not rows:
         utl.fail_result(result, 'Google Ads mutate returned no results')
         return
@@ -336,8 +721,8 @@ def _rsa_text(row):
     text = Ad({key: row.get(key) for key in keys}).ad_dict.get(
         'responsiveSearchAd')
     if not text:
-        raise ValueError('Only responsive search ads change their '
-                         'headlines in place.')
+        raise ValueError('Only responsive search ads and video responsive '
+                         'ads change their copy in place.')
     if len(text['headlines']) < 3 or len(text['descriptions']) < 2:
         raise ValueError('A responsive search ad needs three headlines '
                          'and two descriptions.')
@@ -386,6 +771,9 @@ class AwApi(object):
         self.ag_dict = {}
         self.ad_dict = {}
         self.constant_ids = {}
+        self.named_ads = None
+        self.live_ads = None
+        self.demand_gen_ids = None
         self.v = 'v201809'
         if self.config_file:
             self.input_config(self.config_file)
@@ -603,14 +991,23 @@ class AwApi(object):
             raise ValueError('The saved Google Ads account or object ID '
                              'is invalid.')
         service, operation = UPDATE_SERVICES[level]
-        values = {}
+        values, body = {}, None
         for col, value in changes.items():
             if level == 'Campaign' and col in (
-                    'budget', 'deliveryMethod', *CRITERIA_KINDS):
+                    'budget', 'deliveryMethod', *CRITERIA_COLUMNS):
+                continue
+            if level == 'Adset' and col in ADGROUP_CRITERIA_COLUMNS:
                 continue
             field = fields[col]
             if level == 'Campaign' and col in ('startDate', 'endDate'):
                 value = _update_date(value, end=col == 'endDate')
+            elif level == 'Adset' and col == AdGroupUpload.audience_mode:
+                value = self._targeting_setting(pid, value)
+                if value is None:
+                    continue
+            elif level == 'Adset' and col == AdGroupUpload.channels:
+                value = channel_controls(value) or {'channelControls': {
+                    'channelStrategy': ALL_CHANNELS}}
             elif level == 'Adset' and col == 'bid':
                 field = row.get('bid_type') or 'cpcBidMicros'
                 if field not in AdGroupUpload.live_bid_types:
@@ -620,12 +1017,14 @@ class AwApi(object):
                 value = utl.split_list(value)
                 if not value:
                     raise ValueError('Enter at least one final URL.')
-            elif level == 'Ad' and col in RSA_TEXT_COLS:
-                value = _rsa_text(row)
+            elif level == 'Ad' and col in AD_BODY_COLS:
+                if body is None:
+                    body = self._ad_body(cid, row, changes)
+                field, value = body[:2]
             else:
                 value = str(value or '')
             values[field] = value
-        operations = []
+        operations = list(body[2]) if body else []
         if level == 'Campaign' and set(changes) & {
                 'budget', 'deliveryMethod', 'startDate', 'endDate'}:
             budget = self._budget_update(pid, row, changes)
@@ -638,7 +1037,148 @@ class AwApi(object):
             if level == 'Campaign' and kind in changes:
                 operations.extend(
                     self._criteria_operations(cid, pid, kind, changes[kind]))
+        if level == 'Campaign' and CampaignUpload.device_bids in changes:
+            operations.extend(self._device_operations(
+                cid, pid, changes[CampaignUpload.device_bids]))
+        if level == 'Adset':
+            operations.extend(self._adgroup_criteria_operations(
+                cid, pid, {col: changes[col] for col
+                           in ADGROUP_CRITERIA_COLUMNS if col in changes}))
         return operations
+
+    def _ad_body(self, customer, row, changes):
+        """``(field, body, operations)`` for an ad's changed copy and media
+        cells: the ``Ad`` field its type keeps them in, its value, and the
+        asset creates to run first."""
+        columns = [col for col in changes if col in AD_BODY_COLS]
+        key = AD_TYPE_KEYS.get(cell_text(row.get(AdUpload.type)))
+        fields = ASSET_AD_FIELDS.get(key)
+        held = RSA_TEXT_COLS if fields is None else {
+            cell for _kind, cells in fields.values() for cell in cells}
+        stray = [col for col in columns if col not in held]
+        if stray:
+            labels = ', '.join(
+                _snake(col).replace('_', ' ').title() for col in stray)
+            raise ValueError(f'{labels} changes in place on video and '
+                             'Demand Gen ads only, and only on a type that '
+                             'shows it.')
+        if fields is None:
+            return 'responsiveSearchAd', _rsa_text(row), []
+        return key, *self._asset_ad_body(customer, row, key, columns)
+
+    def _asset_ad_body(self, customer, row, key, columns=None):
+        """``(body, operations)`` for an asset-built ad of type ``key``,
+        with ``columns`` only the fields those changed cells feed."""
+        message = missing_asset_parts(key, row, columns)
+        if message:
+            raise ValueError(message)
+        body, operations = {}, []
+        for field, (kind, cells) in ASSET_AD_FIELDS[key].items():
+            if columns is not None and not set(cells) & set(columns):
+                continue
+            texts = _cell_texts(row, cells)
+            if kind in (_VIDEOS, _CALLS):
+                assets, created = self._held_assets(
+                    customer, *_asset_values(kind, texts), len(operations))
+                operations += created
+                body[field] = [{'asset': asset} for asset in assets]
+            elif kind == _IMAGES:
+                body[field] = [{'asset': _image_asset(customer, image_id)}
+                               for image_id in texts]
+            elif kind == _TEXTS:
+                body[field] = [{'text': text} for text in texts]
+            elif kind == _TEXT:
+                body[field] = {'text': texts[0]} if texts else None
+            else:
+                body[field] = ''.join(texts)
+        return body, operations
+
+    def asset_ad_operations(self, ad):
+        """Put a video or Demand Gen ad's own field on ``ad`` and return the
+        asset creates its ``googleAds:mutate`` runs first."""
+        customer = self.client_customer_id.replace('-', '')
+        key = AD_TYPE_KEYS[ad.AdType]
+        body, operations = self._asset_ad_body(customer, vars(ad), key)
+        ad.ad_dict[key] = {field: value for field, value in body.items()
+                           if value not in (None, '', [])}
+        ad.set_operand()
+        return operations
+
+    def _held_assets(self, customer, asset_type, values, taken=0):
+        """``(resources, operations)``: this account's asset of
+        ``asset_type`` for each value, and a create under a temporary
+        resource name after ``taken`` for each it lacks."""
+        if not values:
+            return [], []
+        path, message, key = HELD_ASSETS[asset_type]
+        quoted = ', '.join(map(_gaql_text, dict.fromkeys(values)))
+        rows = self._search_rows(
+            f'SELECT asset.resource_name, asset.{path} FROM asset '
+            f"WHERE asset.type = '{asset_type}' AND "
+            f'asset.{path} IN ({quoted})')
+        held = {}
+        for row in rows:
+            asset = row.get('asset') or {}
+            if asset.get('resourceName'):
+                held.setdefault((asset.get(message) or {}).get(key),
+                                asset['resourceName'])
+        operations = []
+        for value in dict.fromkeys(values):
+            if value not in held:
+                held[value] = (f'customers/{customer}/assets/'
+                               f'-{taken + len(operations) + 1}')
+                operations.append({'assetOperation': {'create': {
+                    'resourceName': held[value], 'type': asset_type,
+                    message: {key: value}}}})
+        return [held[value] for value in values], operations
+
+    def named_ad_id(self, adgroup_resource, name):
+        """The ``adgroup~ad`` id of the ad called ``name`` in an ad group,
+        or ``''``; only types Google names are found."""
+        self._read_live_ads()
+        return self.named_ads.get((_last_id(adgroup_resource), str(name)), '')
+
+    def unnamed_ad_live_id(self, adgroup_resource, group_name, name):
+        """The ``adgroup~ad`` id of the live ad in this ad group whose id
+        the :func:`unnamed_ad_name` in ``name`` holds, or ``''``."""
+        ad_id = unnamed_ad_id(group_name, name)
+        if not ad_id:
+            return ''
+        self._read_live_ads()
+        group = _last_id(adgroup_resource)
+        return (f'{group}~{ad_id}' if (group, ad_id) in self.live_ads
+                else '')
+
+    def _read_live_ads(self):
+        """Read the account's ads that are not removed, once a run."""
+        if self.named_ads is not None:
+            return
+        rows = self._search_rows(
+            'SELECT ad_group.id, ad_group_ad.ad.id, ad_group_ad.ad.name '
+            "FROM ad_group_ad WHERE ad_group_ad.status != 'REMOVED'")
+        named, live = {}, set()
+        for row in rows:
+            ad = (row.get('adGroupAd') or {}).get('ad') or {}
+            group = str((row.get('adGroup') or {}).get('id') or '')
+            if not (group and ad.get('id')):
+                continue
+            live.add((group, str(ad['id'])))
+            if ad.get('name'):
+                named.setdefault((group, ad['name']), f"{group}~{ad['id']}")
+        self.named_ads, self.live_ads = named, live
+
+    def demand_gen_campaigns(self):
+        """The ids of the account's Demand Gen campaigns, read once a run."""
+        if self.demand_gen_ids is None:
+            rows = self._search_rows(
+                'SELECT campaign.id, campaign.advertising_channel_type '
+                'FROM campaign WHERE campaign.advertising_channel_type = '
+                f"'{DEMAND_GEN}' AND campaign.status != 'REMOVED'")
+            self.demand_gen_ids = {
+                str(campaign.get('id')) for campaign in (
+                    row.get('campaign') or {} for row in rows)
+                if is_demand_gen(campaign.get('advertisingChannelType'))}
+        return self.demand_gen_ids
 
     def _search_rows(self, query):
         """Every row a GAQL read returns across its stream pages.
@@ -732,17 +1272,129 @@ class AwApi(object):
                    if (criterion_id, excluded) not in current]
         return removes + creates
 
-    def add_campaign_criteria(self, campaign, cells):
-        """Post a new campaign's locations and languages in one request.
+    def _device_operations(self, customer, campaign, value):
+        """The updates and creates that make a live campaign's device bid
+        adjustments the cell's; a device it drops goes back to 1."""
+        wanted = dict(device_bids(value))
+        rows = self._search_rows(
+            'SELECT campaign_criterion.resource_name, '
+            'campaign_criterion.device.type, '
+            'campaign_criterion.bid_modifier FROM campaign_criterion '
+            f'WHERE campaign.id = {campaign} AND '
+            "campaign_criterion.type = 'DEVICE'")
+        operations = []
+        for row in rows:
+            criterion = row.get('campaignCriterion') or {}
+            device = (criterion.get('device') or {}).get('type')
+            if device not in DEVICE_TYPES:
+                continue
+            live = criterion.get('bidModifier')
+            live = 1.0 if live is None else float(live)
+            multiplier = wanted.pop(device, 1.0)
+            if live != multiplier:
+                operations.append(_update_operation(
+                    'campaignCriterionOperation', criterion['resourceName'],
+                    {'bidModifier': multiplier}))
+        operations += [{'campaignCriterionOperation': {
+                           'create': _device_criterion(
+                               customer, campaign, device, multiplier)}}
+                       for device, multiplier in wanted.items()]
+        return operations
 
-        :param cells: ``{kind: [(criterion id, excluded)]}``
-        :returns: Google's refusal, or ``''``
-        """
+    def _adgroup_criteria_operations(self, customer, adgroup, cells):
+        """The removes, then creates, that make a live ad group's criteria
+        of the changed ``{column: cell}`` kinds the cells'."""
+        kinds, keep, create = self._wanted_adgroup_criteria(cells)
+        if not kinds:
+            return []
+        types = ', '.join(f"'{name}'" for name, kind
+                          in CRITERION_KINDS.items() if kind in kinds)
+        fields = [*HELD_CRITERION_FIELDS, *(
+            field for kind, field in PLACE_CRITERION_FIELDS.items()
+            if kind in kinds)]
+        rows = self._search_rows(
+            'SELECT ad_group_criterion.resource_name, '
+            'ad_group_criterion.type, ad_group_criterion.negative, '
+            f'{", ".join(fields)} FROM ad_group_criterion '
+            f'WHERE ad_group.id = {adgroup} '
+            f'AND ad_group_criterion.type IN ({types}) '
+            "AND ad_group_criterion.status != 'REMOVED'")
+        live = {}
+        for row in rows:
+            criterion = row.get('adGroupCriterion') or {}
+            kind, value = live_criterion(criterion) or ('', '')
+            if kind not in kinds or (kind in DEMOGRAPHICS and value
+                                     not in DEMOGRAPHICS[kind][2]):
+                continue
+            key = (kind, value, bool(criterion.get('negative')))
+            live[key] = criterion.get('resourceName')
+        resource = f'customers/{customer}/adGroups/{adgroup}'
+        operation = 'adGroupCriterionOperation'
+        removes = [{operation: {'remove': name}}
+                   for key, name in live.items() if key not in keep]
+        creates = [{operation: {'create': _held_criterion(resource, *key)}}
+                   for key in create if key not in live]
+        return removes + creates
+
+    def _wanted_adgroup_criteria(self, cells):
+        """``(kinds, keep, create)``: the kinds the changed cells hold, the
+        ``(kind, value, negative)`` to end with, and those to create."""
+        kinds, keep, create = set(), set(), []
+        for column, value in cells.items():
+            if column == AdGroupUpload.audiences:
+                kinds.update(AUDIENCES)
+                create += audience_tokens(value)
+                continue
+            if column in ADGROUP_PLACE_COLUMNS:
+                kind = ADGROUP_PLACE_COLUMNS[column]
+                wanted, unknown = self.criteria_ids(kind, value)
+                if unknown:
+                    raise ValueError(unknown_criteria_message(unknown))
+                kinds.add(kind)
+                create += [(kind, criterion_id, excluded)
+                           for criterion_id, excluded in wanted]
+                continue
+            if names_sheet_list(column, value):
+                raise ValueError(
+                    f'{column.replace("_", " ").title()} "{value}" names '
+                    'a list of the target sheet, which only a Create '
+                    "reads. Use Google's own values, such as "
+                    f'{"|".join(DEMOGRAPHICS[column][2][:2])}.')
+            excluded = demographic_exclusions(column, value)
+            kinds.add(column)
+            create += [(column, item, True) for item in excluded]
+            keep.update((column, item, False) for item
+                        in DEMOGRAPHICS[column][2] if item not in excluded)
+        keep.update(create)
+        return kinds, keep, create
+
+    def _targeting_setting(self, adgroup, value):
+        """A live ad group's whole ``targetingSetting`` with its audience
+        restriction made the cell's, or None when it already is."""
+        mode = audience_mode(value)
+        rows = self._search_rows(
+            'SELECT ad_group.targeting_setting.target_restrictions '
+            f'FROM ad_group WHERE ad_group.id = {adgroup}')
+        if len(rows) != 1:
+            raise ValueError('Could not read the ad group. Refresh the '
+                             'account and try again.')
+        setting = (rows[0].get('adGroup') or {}).get('targetingSetting')
+        if live_audience_mode(setting) == mode:
+            return None
+        return audience_restrictions(
+            mode, (setting or {}).get('targetRestrictions') or [])
+
+    def add_campaign_criteria(self, campaign, cells, devices=()):
+        """Post a new campaign's ``{kind: [(id, excluded)]}`` criteria or
+        ``[(device, multiplier)]`` bids; returns Google's refusal or ''."""
         customer = self.client_customer_id.replace('-', '')
         operands = [_criterion(customer, campaign, kind, criterion_id,
                                excluded)
                     for kind, wanted in cells.items()
                     for criterion_id, excluded in wanted]
+        operands += [_device_criterion(customer, campaign, device,
+                                       multiplier)
+                     for device, multiplier in devices]
         if not operands:
             return ''
         body = utl.response_body(
@@ -942,17 +1594,22 @@ class AwApi(object):
                         for x in page['entries'] if 'entries'})
         return id_dict
 
-    def set_budget(self, name, budget, start_date, end_date):
+    def set_budget(self, name, budget, start_date, end_date, total=False,
+                   own=False):
+        """Create a campaign's budget, daily over the flight or with
+        ``total`` one custom period, unshared when ``own``."""
         start = dt.datetime.strptime(start_date, "%Y-%m-%d").date()
         end = dt.datetime.strptime(end_date, "%Y-%m-%d").date()
         total_days = (end - start).days + 1
         daily_budget = budget / total_days
         name = '{}-{}'.format(name, uuid.uuid4())
-        budget = {
-            'name': '{}-{}'.format(name, uuid.uuid4()),
-            "amountMicros": int(daily_budget * 1000000),
-        }
-        r = self.mutate_service('campaignBudgets', budget)
+        budget_body = {'name': '{}-{}'.format(name, uuid.uuid4()), **(
+            {'totalAmountMicros': _update_micros(budget),
+             'period': 'CUSTOM_PERIOD'} if total
+            else {'amountMicros': int(daily_budget * 1000000)})}
+        if own:
+            budget_body['explicitlyShared'] = False
+        r = self.mutate_service('campaignBudgets', budget_body)
         budget_id = r.json()['results'][0]['resourceName']
         return budget_id
 
@@ -1052,7 +1709,8 @@ class AwApi(object):
 
     def create_campaign(self, campaign, service='campaigns'):
         budget_id = self.set_budget(campaign.name, campaign.budget,
-                                    campaign.startDate, campaign.endDate)
+                                    campaign.startDate, campaign.endDate,
+                                    **campaign.budget_options())
         campaign.cam_dict['campaignBudget'] = budget_id
         campaigns = self.mutate_service(service, campaign.cam_dict)
         return campaigns
@@ -1071,58 +1729,23 @@ class AwApi(object):
         return ad_groups
 
     def criterion_operand(self, adgroup_resource, criterion, negative=False):
-        """One ``adGroupCriteria`` create operand for a keyword,
-        demographic or audience criterion, or None for any other type."""
-        kind = criterion.get('xsi_type')
-        if kind == KEYWORD_XSI:
-            body = {'keyword': {'text': criterion['text'],
-                                'matchType': criterion['matchType']}}
-        elif kind in DEMOGRAPHIC_FIELDS:
-            body = {DEMOGRAPHIC_FIELDS[kind]: {'type': criterion['type']}}
-        elif kind in AUDIENCE_KINDS:
-            field, collection = AUDIENCE_KINDS[kind]
-            customer = adgroup_resource.split('/')[1]
-            body = {field: {field: f'customers/{customer}/{collection}/'
-                                   f"{criterion['id']}"}}
-        else:
+        """One ``adGroupCriteria`` create operand for a keyword, audience
+        or demographic value, or None for a sheet-list criterion."""
+        if criterion.get('kind'):
+            return _held_criterion(adgroup_resource, criterion['kind'],
+                                   criterion['value'], negative)
+        if criterion.get('xsi_type') != KEYWORD_XSI:
             logging.warning('%s criteria are not ported to the REST client; '
-                            'skipped.', kind)
+                            'skipped.', criterion.get('xsi_type'))
             return None
         flag = {'negative': True} if negative else {'status': 'ENABLED'}
-        return {'adGroup': adgroup_resource, **flag, **body}
-
-    def youtube_video_assets(self, video_ids):
-        """``{YouTube video id: asset resource name}``, reusing the
-        account's assets and creating the rest; a malformed id is dropped.
-
-        :raises ValueError: Google refused the read
-        """
-        ids = [video_id for video_id in dict.fromkeys(video_ids or [])
-               if re.fullmatch(r'[A-Za-z0-9_-]{6,20}', str(video_id))]
-        if not ids:
-            return {}
-        listed = ', '.join(f"'{video_id}'" for video_id in ids)
-        rows = self._search_rows(
-            'SELECT asset.resource_name, '
-            'asset.youtube_video_asset.youtube_video_id FROM asset '
-            "WHERE asset.type = 'YOUTUBE_VIDEO' AND "
-            f'asset.youtube_video_asset.youtube_video_id IN ({listed})')
-        found = {utl.dig(row, 'asset.youtubeVideoAsset.youtubeVideoId'):
-                 utl.dig(row, 'asset.resourceName') for row in rows}
-        missing = [video_id for video_id in ids if video_id not in found]
-        if missing:
-            body = utl.response_body(self.mutate_service('assets', [
-                {'type': 'YOUTUBE_VIDEO',
-                 'youtubeVideoAsset': {'youtubeVideoId': video_id}}
-                for video_id in missing], partial_failure=True))
-            found.update(zip(missing, [utl.dig(result, 'resourceName')
-                                       for result in body.get('results', [])]))
-        return {video_id: found[video_id] for video_id in ids
-                if found.get(video_id)}
+        return {'adGroup': adgroup_resource, **flag,
+                'keyword': {'text': criterion['text'],
+                            'matchType': criterion['matchType']}}
 
     def add_targets(self, ag, service=AG_CRITERIA_SERVICE):
-        """Post an ad group's keyword criteria in chunks with partial
-        failure on, so one refused keyword never voids the rest."""
+        """Post an ad group's criteria in partial-failure chunks, marking
+        ``ag.criteria_refused`` when Google refuses any."""
         cid = self.client_customer_id.replace('-', '')
         resource = 'customers/{}/adGroups/{}'.format(cid, ag.id)
         operands = [
@@ -1140,12 +1763,24 @@ class AwApi(object):
             if failed:
                 logging.warning('Ad group %s criteria partly refused: %s',
                                 ag.id, failed)
+                ag.criteria_refused = True
             responses.append(r)
         return responses
 
-    def create_ad(self, ad):
-        ads = self.mutate_service('adGroupAds', ad.operand)
-        return ads
+    def create_ad(self, ad, operations=None):
+        """Create an ad alone, or after its asset ``operations`` in one
+        all-or-nothing ``googleAds:mutate``."""
+        if operations is None:
+            return self.mutate_service('adGroupAds', ad.operand)
+        headers = self.get_client()
+        r = self.client.post(
+            self.get_report_url('/googleAds:mutate'), headers=headers,
+            json={'mutateOperations': [
+                *operations, {'adGroupAdOperation': {'create': ad.operand}}],
+                'partialFailure': False})
+        if 'error' in utl.response_body(r):
+            logging.warning('Could not upload: %s', utl.response_body(r))
+        return r
 
 
 class CampaignUpload(object):
@@ -1166,7 +1801,10 @@ class CampaignUpload(object):
     platform = 'platform'
     geo_target_type = 'geoTargetType'
     negative_lists = 'negative_keyword_lists'
-    snapshot_cols = [status, sd, ed, budget, method, location, language]
+    device_bids = 'device_bid_adjustments'
+    budget_period = 'budget_period'
+    snapshot_cols = [status, sd, ed, budget, method, location, language,
+                     device_bids, budget_period]
     live_fields = (
         'campaign.id', 'campaign.name', 'campaign.advertising_channel_type',
         'campaign.advertising_channel_sub_type',
@@ -1182,16 +1820,19 @@ class CampaignUpload(object):
 
     @staticmethod
     def live_frequency(caps):
-        """The first frequency cap as the ``cap|unit|level|length`` cell
-        ``Campaign.set_freq`` splits; the file holds one cap."""
-        if not caps:
-            return ''
-        key = caps[0].get('key') or {}
-        level = key.get('level') or ''
-        return utl.join_list([caps[0].get('cap', ''),
-                              key.get('timeUnit', ''),
-                              'ADGROUP' if level == 'AD_GROUP' else level,
-                              key.get('timeLength', '')])
+        """Every frequency cap as the ``cap|unit|level|length[|event]``
+        cell ``Campaign.set_freq`` splits, ``;`` between caps."""
+        cells = []
+        for cap in caps or []:
+            key = cap.get('key') or {}
+            level = key.get('level') or ''
+            event = key.get('eventType') or FREQ_EVENT_DEFAULT
+            parts = [cap.get('cap', ''), key.get('timeUnit', ''),
+                     'ADGROUP' if level == 'AD_GROUP' else level,
+                     key.get('timeLength') or 1,
+                     *([event] if event != FREQ_EVENT_DEFAULT else [])]
+            cells.append('|'.join(str(part) for part in parts))
+        return FREQ_CAP_SEP.join(cells)
 
     @staticmethod
     def settings_from_live(fields):
@@ -1231,8 +1872,11 @@ class CampaignUpload(object):
             df[col] = df[col].dt.strftime('%Y-%m-%d')
         self.config = df.to_dict(orient='index')
         for k in self.config:
-            for item in [self.freq, self.network, self.strategy]:
+            for item in [self.network, self.strategy]:
                 self.config[k][item] = self.config[k][item].split('|')
+            self.config[k][self.freq] = [
+                cap.split('|') for cap
+                in str(self.config[k][self.freq]).split(FREQ_CAP_SEP)]
 
     def apply_targets(self, df):
         """Platform bid adjustments through the target sheet; Location and
@@ -1259,28 +1903,44 @@ class CampaignUpload(object):
             result['pushed_values'] = utl.snapshot_values(
                 self.config[c_id], self.snapshot_cols)
             if not result.pop('criteria_sent', False):
-                for kind in CRITERIA_KINDS:
-                    result['pushed_values'].pop(kind, None)
+                for column in CRITERIA_COLUMNS:
+                    result['pushed_values'].pop(column, None)
             results.append(result)
         logging.info('Campaigns finished uploading.')
         return results
 
+    @staticmethod
+    def existing_id(api, name):
+        """The id of the account's campaign called ``name``, or ``''``."""
+        if not api.cam_dict:
+            api.set_id_dict('campaign')
+        found = AwApi.get_id(api.cam_dict, name)
+        return str(found[0]) if found else ''
+
     def upload_campaign(self, api, campaign_id):
+        """Create one campaign and its criteria, or skip a name the
+        account already has."""
         result = utl.new_result(
             'Campaign', self.config[campaign_id].get(self.name), 'Adwords')
+        existing = self.existing_id(api, result['source_name'])
+        if existing:
+            logging.warning('{} already in account.  This was not '
+                            'uploaded.'.format(result['source_name']))
+            result['platform_id'] = existing
+            result['status'] = 'skipped_exists'
+            return result
         try:
             campaign = self.set_campaign(campaign_id)
         except ValueError as exc:
             return utl.fail_result(result, exc)
-        if campaign.check_exists(api):
-            existing = api.get_id(api.cam_dict, campaign.name)
-            if existing:
-                result['platform_id'] = str(existing[0])
-            result['status'] = 'skipped_exists'
-            return result
+        demand_gen = is_demand_gen(campaign.advertisingChannelType)
+        if demand_gen and any(criteria_tokens(getattr(campaign, kind, ''))
+                              for kind in CRITERIA_KINDS):
+            return utl.fail_result(result, DEMAND_GEN_CAMPAIGN_PLACES)
         try:
+            devices = device_bids(getattr(campaign, self.device_bids, ''))
             cells = {kind: api.criteria_ids(kind, getattr(campaign, kind, ''))
-                     for kind in CRITERIA_KINDS}
+                     for kind in CRITERIA_KINDS if not demand_gen}
             set_ids, no_list = api.shared_set_ids(
                 getattr(campaign, self.negative_lists, ''))
         except (ValueError, requests.RequestException) as exc:
@@ -1298,6 +1958,10 @@ class CampaignUpload(object):
                 'library > Exclusion lists, or clear it from Negative '
                 'Keyword Lists on the Campaign tab.')
             return result
+        try:
+            campaign_daily_micros(self.config[campaign_id])
+        except ValueError as exc:
+            return utl.fail_result(result, exc)
         r = api.create_campaign(campaign)
         _populate_aw_result(result, r)
         if result['status'] != 'created':
@@ -1310,6 +1974,13 @@ class CampaignUpload(object):
                 'Google Ads created the campaign but refused its locations '
                 f'and languages: {refused} Run Campaign again, then set them '
                 'with Edit live objects.'))
+        refused = api.add_campaign_criteria(
+            result['platform_id'], {}, devices)
+        if refused:
+            return utl.fail_result(result, (
+                'Google Ads created the campaign with its locations and '
+                f'languages but refused its device bid adjustments: {refused} '
+                'Run Campaign again, then set them with Edit live objects.'))
         result['criteria_sent'] = True
         refused = api.add_campaign_shared_sets(result['platform_id'], set_ids)
         if refused:
@@ -1325,18 +1996,42 @@ class Campaign(object):
                  'advertisingChannelSubType', 'networkSetting',
                  'biddingStrategy', 'settings', 'id', 'cam_dict', 'location',
                  'language', 'platform', 'target_dict', 'negative_target_dict',
-                 'bid_dict', 'geoTargetType', 'negative_keyword_lists']
+                 'bid_dict', 'geoTargetType', 'negative_keyword_lists',
+                 'device_bid_adjustments', 'budget_period']
 
     def __init__(self, cam_dict):
         for k in cam_dict:
             setattr(self, k, cam_dict[k])
         self.frequencyCap = self.set_freq(self.frequencyCap)
-        self.networkSetting = self.set_net(self.networkSetting)
-        self.biddingStrategy = self.set_strat(self.biddingStrategy)
+        self.budget_options()
+        if self.is_demand_gen():
+            self.networkSetting = None
+            self.biddingStrategy = demand_gen_bidding(self.biddingStrategy)
+        else:
+            self.networkSetting = self.set_net(self.networkSetting)
+            self.biddingStrategy = self.set_strat(self.biddingStrategy)
         self.cam_dict = self.create_cam_dict()
 
+    def is_demand_gen(self):
+        """Whether the row is a Demand Gen campaign."""
+        return is_demand_gen(getattr(self, 'advertisingChannelType', ''))
+
+    def budget_options(self):
+        """``AwApi.set_budget`` options: a flight total when Budget Period
+        says so, never shared for Demand Gen or a total."""
+        value = getattr(self, 'budget_period', '')
+        period = _enum_word(cell_text(value))
+        if period and period not in BUDGET_PERIODS:
+            raise ValueError(
+                f'Budget Period "{value}" is not one Google Ads takes. Use '
+                f'{" or ".join(BUDGET_PERIODS)}, or leave it blank for '
+                'daily.')
+        total = period == TOTAL_BUDGET
+        return {'total': total, 'own': total or self.is_demand_gen()}
+
     def create_cam_dict(self):
-        """Build a v24 campaign with flight times and its political declaration."""
+        """Build a v24 campaign with flight times and its political
+        declaration; Demand Gen sends no network settings."""
         ad_channel_type = (self.advertisingChannelType
                            if self.advertisingChannelType else 'SEARCH')
         cam_dict = {
@@ -1346,16 +2041,19 @@ class Campaign(object):
             'networkSettings': self.networkSetting,
             'containsEuPoliticalAdvertising': EU_POLITICAL_DEFAULT,
         }
-        if self.startDate:
-            cam_dict['startDateTime'] = _update_date(self.startDate)
-        if self.endDate:
-            cam_dict['endDateTime'] = _update_date(self.endDate, end=True)
+        if self.networkSetting is None:
+            cam_dict.pop('networkSettings')
+        start, end = cell_text(self.startDate), cell_text(self.endDate)
+        if start:
+            cam_dict['startDateTime'] = _update_date(start)
+        if end:
+            cam_dict['endDateTime'] = _update_date(end, end=True)
         reach = geo_target_type(getattr(self, 'geoTargetType', ''))
         if reach:
             cam_dict['geoTargetTypeSetting'] = {
                 'positiveGeoTargetType': reach}
         params = [(self.settings, 'settings'),
-                  (self.frequencyCap, 'frequency_caps', 'dict'),
+                  (self.frequencyCap, 'frequencyCaps', 'dict'),
                   (self.advertisingChannelSubType, 'advertisingChannelSubType')]
         for param in params:
             if param[0]:
@@ -1369,30 +2067,10 @@ class Campaign(object):
 
     @staticmethod
     def set_freq(freq):
-        """
-        Takes the frequency list and creates the dictionary for upload
-
-        https://developers.google.com/google-ads/api/reference/rpc/v24/FrequencyCapEntry
-
-        :param freq: List of values for frequency
-        :return:  The dict accepted to upload
-        """
-        if freq:
-            freq_level = freq[2]
-            if freq_level == 'ADGROUP':
-                freq_level = 'AD_GROUP'
-            if len(freq) > 3:
-                time_length = freq[3]
-            else:
-                time_length = 1
-            freq_key = {
-                'event_type': 'IMPRESSION',
-                'time_unit': freq[1],
-                'level': freq_level,
-                'time_length': time_length
-            }
-            freq = {'key': freq_key, 'cap': freq[0]}
-        return freq
+        """The campaign's ``frequencyCaps`` from each cap's ``|`` parts, or
+        one cap's parts alone; a blank cell sets none."""
+        caps = freq if freq and isinstance(freq[0], list) else [freq or []]
+        return [frequency_cap(parts) for parts in caps if any(parts)]
 
     def set_net(self, network):
         """
@@ -1442,21 +2120,6 @@ class Campaign(object):
         strategy = {strategy_key: strategy_value}
         return strategy
 
-    def check_exists(self, api):
-        """
-        Gets list of campaigns from platform and stops upload if name exists
-
-        :param api: Instance of AwApi
-        :return:
-        """
-        if not api.cam_dict:
-            api.set_id_dict('campaign')
-        cid = api.get_id(api.cam_dict, self.name)
-        if cid:
-            logging.warning('{} already in account.  '
-                            'This was not uploaded.'.format(self.name))
-            return True
-
 
 class AdGroupUpload(object):
     name = 'name'
@@ -1473,30 +2136,36 @@ class AdGroupUpload(object):
     affinity = 'affinity'
     in_market = 'in_market'
     match_types = 'keyword_match_types'
+    audiences = 'audience_targets'
     income_range = 'income_range'
     parental_status = 'parental_status'
-    audience = 'audience'
-    custom_audience = 'custom_audience'
-    criterion_kinds = {age_range: 'AGE_RANGE', gender: 'GENDER',
-                       income_range: 'INCOME_RANGE',
-                       parental_status: 'PARENTAL_STATUS',
-                       audience: 'AUDIENCE',
-                       custom_audience: 'CUSTOM_AUDIENCE'}
-    snapshot_cols = [status, bid_type, bid_val]
+    audience_mode = 'audience_mode'
+    locations = 'adgroup_location'
+    languages = 'adgroup_language'
+    channels = 'channel_controls'
+    snapshot_cols = [status, bid_type, bid_val, audiences, age_range,
+                     gender, income_range, parental_status, audience_mode,
+                     locations, languages, channels]
     live_bid_types = ('cpcBidMicros', 'cpmBidMicros', 'cpvBidMicros')
     live_fields = ('ad_group.id', 'ad_group.name', 'ad_group.cpc_bid_micros',
                    'ad_group.cpm_bid_micros', 'ad_group.cpv_bid_micros',
                    'ad_group.tracking_url_template',
-                   'ad_group.final_url_suffix', 'campaign.id')
+                   'ad_group.final_url_suffix',
+                   'ad_group.targeting_setting.target_restrictions',
+                   'campaign.id')
 
     @staticmethod
     def settings_from_live(fields):
-        """Which bid the live ad group sets, as the ``bid_type`` cell;
+        """The live ad group's ``bid_type`` and ``audience_mode`` cells;
         criteria live on a resource this read does not query."""
+        agu = AdGroupUpload
         group = fields.get('adGroup') or {}
-        bid_type = next((key for key in AdGroupUpload.live_bid_types
+        bid_type = next((key for key in agu.live_bid_types
                          if group.get(key)), '')
-        return utl.live_settings({AdGroupUpload.bid_type: bid_type})
+        return utl.live_settings({
+            agu.bid_type: bid_type,
+            agu.audience_mode: live_audience_mode(
+                group.get('targetingSetting'))})
 
     @staticmethod
     def urls_from_live(fields):
@@ -1506,6 +2175,7 @@ class AdGroupUpload(object):
     def __init__(self, config_file=None):
         self.config_file = config_file
         self.config = None
+        self.sheet_lists = ()
         if self.config_file:
             self.load_config(self.config_file)
 
@@ -1522,19 +2192,37 @@ class AdGroupUpload(object):
         return df
 
     def apply_targets(self, df):
-        """Each row's named target lists, then its demographic and audience
-        cells (:func:`ad_group_criteria`), as its criteria."""
+        """Resolve the cells that name lists of the target sheet, keeping
+        age and gender cells of Google's own values out of the lookup."""
         targets = [self.keyword, self.placement, self.topic, self.affinity,
                    self.in_market]
-        df = TargetConfig().load_targets(df, targets)
-        for row in df.to_dict(orient='records'):
-            targeted, excluded = ad_group_criteria(row, self.criterion_kinds)
-            row['target_dict'].extend(targeted)
-            row['negative_target_dict'].extend(excluded)
+        negative_targets = [self.age_range, self.gender]
+        config = TargetConfig()
+        self.sheet_lists = tuple(
+            str(column) for column in getattr(config.df, 'columns', ()))
+        expand = partial(expand_named_lists, sheet=config.df)
+        for column in ADGROUP_PLACE_COLUMNS:
+            if column in df.columns:
+                df[column] = df[column].map(expand)
+        typed = {column: df[column].copy() for column in negative_targets}
+        for column, cells in typed.items():
+            df[column] = [
+                cell if names_sheet_list(column, cell, self.sheet_lists)
+                else '' for cell in cells]
+        df = config.load_targets(df, targets, negative_targets)
+        for column, cells in typed.items():
+            df[column] = cells
         return df
 
     def set_adgroup(self, adgroup_id):
-        ag = AdGroup(self.config[adgroup_id])
+        """The row's ad group with its audience and demographic criteria
+        beside the sheet-list ones ``load_config`` resolved."""
+        row = self.config[adgroup_id]
+        ag = AdGroup(row)
+        targeted, excluded = held_criteria(row, self.sheet_lists)
+        ag.target_dict = [*(ag.target_dict or []), *targeted]
+        ag.negative_target_dict = [*(ag.negative_target_dict or []),
+                                   *excluded]
         return ag
 
     def upload_all_adgroups(self, api):
@@ -1545,32 +2233,75 @@ class AdGroupUpload(object):
             result = self.upload_adgroup(api, ag_id)
             result['pushed_values'] = utl.snapshot_values(
                 self.config[ag_id], self.snapshot_cols)
+            if not result.pop('criteria_sent', False):
+                for column in ADGROUP_CRITERIA_COLUMNS:
+                    result['pushed_values'].pop(column, None)
             results.append(result)
         logging.info('{} adgroups uploaded.'.format(tot_ag))
         return results
 
     def upload_adgroup(self, api, ag_id):
-        ag = self.set_adgroup(ag_id)
+        """Create one ad group and its criteria; ``criteria_sent`` on the
+        result says Google took every criterion."""
+        result = utl.new_result(
+            'Adset', self.config[ag_id].get(self.name), 'Adwords')
+        try:
+            ag = self.set_adgroup(ag_id)
+        except ValueError as exc:
+            return utl.fail_result(result, exc)
         logging.info('Adgroup name: {}'.format(ag.name))
-        result = {
-            'source_name': ag.name,
-            'object_level': 'Adset',
-            'uploader_type': 'Adwords',
-            'platform_id': None,
-            'parent_platform_id': None,
-            'status': None,
-            'error_code': None,
-            'error_message': None,
-        }
         if ag.check_exists(api):
             existing = api.get_id(api.ag_dict, ag.name)
             if existing:
                 result['platform_id'] = str(existing[0])
             result['status'] = 'skipped_exists'
             return result
+        try:
+            unknown = self.place_demand_gen(api, ag)
+        except (ValueError, requests.RequestException) as exc:
+            return utl.fail_result(result, exc)
+        if unknown:
+            result['status'] = 'skipped_dep_missing'
+            result['error_message'] = unknown_criteria_message(unknown)
+            return result
         r = api.create_adgroup(ag)
         _populate_aw_result(result, r)
+        result['criteria_sent'] = (result['status'] == 'created'
+                                   and not ag.criteria_refused)
         return result
+
+    @staticmethod
+    def place_demand_gen(api, ag):
+        """Fit ``ag`` to a Demand Gen campaign's channels and own places,
+        returning the place names Google lacks; elsewhere those are blank."""
+        cells = {kind: getattr(ag, column, '')
+                 for column, kind in ADGROUP_PLACE_COLUMNS.items()}
+        controls = channel_controls(getattr(ag, AdGroupUpload.channels, ''))
+        demand_gen_only = controls or any(map(criteria_tokens,
+                                              cells.values()))
+        mode = audience_mode(ag.audience_mode)
+        if not (demand_gen_only or mode):
+            return []
+        if _last_id(ag.parent) not in api.demand_gen_campaigns():
+            if demand_gen_only:
+                raise ValueError(DEMAND_GEN_ONLY_CELLS)
+            return []
+        if mode == 'OBSERVATION':
+            raise ValueError(DEMAND_GEN_OBSERVATION)
+        ag.ag_dict.pop('targetingSetting', None)
+        if controls:
+            ag.ag_dict['demandGenAdGroupSettings'] = controls
+        targeted = list(ag.target_dict or [])
+        excluded = list(ag.negative_target_dict or [])
+        unknown = []
+        for kind, value in cells.items():
+            wanted, missing = api.criteria_ids(kind, value)
+            unknown += missing
+            for criterion_id, negative in wanted:
+                (excluded if negative else targeted).append(
+                    {'kind': kind, 'value': criterion_id})
+        ag.target_dict, ag.negative_target_dict = targeted, excluded
+        return unknown
 
 
 class TargetConfig(object):
@@ -1780,8 +2511,10 @@ class AdGroup(object):
                  'keyword', 'topic', 'placement', 'ag_dict', 'target_dict',
                  'negative_target_dict', 'id', 'cid', 'operand', 'parent',
                  'age_range', 'gender', 'affinity', 'in_market', 'bid_dict',
-                 'negative_keyword', 'keyword_match_types', 'income_range',
-                 'parental_status', 'audience', 'custom_audience']
+                 'negative_keyword', 'keyword_match_types',
+                 'audience_targets', 'income_range', 'parental_status',
+                 'audience_mode', 'criteria_refused', 'adgroup_location',
+                 'adgroup_language', 'channel_controls']
 
     def __init__(self, ag_dict):
         self.name = None
@@ -1791,6 +2524,11 @@ class AdGroup(object):
         self.bid = None
         self.age_range = None
         self.gender = None
+        for attr in ('audience_targets', 'income_range', 'parental_status',
+                     'audience_mode', 'adgroup_location', 'adgroup_language',
+                     'channel_controls'):
+            setattr(self, attr, None)
+        self.criteria_refused = False
         self.keyword = None
         self.negative_keyword = None
         self.topic = None
@@ -1813,12 +2551,16 @@ class AdGroup(object):
             self.set_operand()
 
     def create_adgroup_dict(self):
+        """The ``AdGroup`` to create, its bid in whole micros and any
+        Audience Mode as the audience restriction alone."""
         if not self.bid_type:
             self.bid_type = 'cpcBidMicros'
-        bid_amount = '{}'.format(self.bid * 1000000)
         ag_dict = {'name': '{}'.format(self.name),
-                   'status': '{}'.format(self.status),
-                   self.bid_type: bid_amount}
+                   'status': '{}'.format(self.status)}
+        if bid := cell_text(self.bid):
+            ag_dict[self.bid_type] = _update_micros(bid)
+        if mode := audience_mode(self.audience_mode):
+            ag_dict['targetingSetting'] = audience_restrictions(mode)
         return ag_dict
 
     def check_exists(self, api):
@@ -1865,22 +2607,30 @@ class AdUpload(object):
     display_url = 'displayUrl'
     marketing_image = 'marketingImage'
     image = 'image'
-    long_headline = 'longHeadline'
-    call_to_action = 'callToAction'
-    video_id = 'youtubeVideoId'
+    extra_headlines = 'extra_headlines'
+    extra_descriptions = 'extra_descriptions'
+    videos = 'videos'
+    long_headlines = 'long_headlines'
+    call_to_action = 'call_to_action_text'
+    breadcrumb1 = 'breadcrumb1'
+    breadcrumb2 = 'breadcrumb2'
+    logo_images = 'logo_images'
+    companion_banner = 'companion_banner'
+    marketing_images = 'marketing_images'
+    square_images = 'square_marketing_images'
+    portrait_images = 'portrait_marketing_images'
+    tall_portrait_images = 'tall_portrait_marketing_images'
     snapshot_cols = [type, headline1, headline2, headline3, description,
                      description2, final_url, display_url, track_url,
-                     final_url_suffix, long_headline, call_to_action,
-                     video_id]
+                     final_url_suffix, extra_headlines, extra_descriptions,
+                     business_name, videos, long_headlines, call_to_action,
+                     breadcrumb1, breadcrumb2, logo_images, companion_banner,
+                     marketing_images, square_images, portrait_images,
+                     tall_portrait_images]
     live_fields = ('ad_group_ad.ad.id', 'ad_group_ad.ad.name',
                    'ad_group_ad.ad.type', 'ad_group_ad.ad.final_urls',
                    'ad_group_ad.ad.tracking_url_template',
                    'ad_group_ad.ad.final_url_suffix', 'ad_group.id')
-    live_ad_types = {'EXPANDED_TEXT_AD': 'ExpandedTextAd',
-                     'RESPONSIVE_SEARCH_AD': 'responsiveSearchAd',
-                     'RESPONSIVE_DISPLAY_AD': 'ResponsiveDisplayAd',
-                     'IMAGE_AD': 'ImageAd',
-                     'VIDEO_RESPONSIVE_AD': VIDEO_RESPONSIVE_AD}
 
     @staticmethod
     def settings_from_live(fields):
@@ -1888,7 +2638,7 @@ class AdUpload(object):
         type the uploader cannot build."""
         ad = (fields.get('adGroupAd') or {}).get('ad') or {}
         return utl.live_settings(
-            {AdUpload.type: AdUpload.live_ad_types.get(ad.get('type'))})
+            {AdUpload.type: AD_TYPE_CELLS.get(ad.get('type'))})
 
     @staticmethod
     def urls_from_live(fields):
@@ -1946,21 +2696,8 @@ class AdUpload(object):
                     self.config[k][img] = cu.get_id(
                         self.config[k][img], CreativeUpload.media_id)
 
-    def attach_video_assets(self, api):
-        """Set each video responsive ad row's ``videoAssets`` from its
-        YouTube video ids, creating the assets the account lacks."""
-        rows = [row for row in self.config.values()
-                if row.get(self.type) == VIDEO_RESPONSIVE_AD]
-        wanted = [utl.split_list(_id_text(row.get(self.video_id)))
-                  for row in rows]
-        assets = api.youtube_video_assets(
-            [video_id for ids in wanted for video_id in ids])
-        for row, ids in zip(rows, wanted):
-            row['videoAssets'] = [assets[i] for i in ids if i in assets]
-
     def upload_all_ads(self, api):
         cu = self.upload_all_creatives(api)
-        self.attach_video_assets(api)
         total_ad = str(len(self.config))
         results = []
         for idx, ad_id in enumerate(self.config):
@@ -1974,6 +2711,8 @@ class AdUpload(object):
         return results
 
     def upload_ad(self, api, ad_id, cu):
+        """Create one ad, or skip one the account already has by its name
+        or the id in its mirrored name."""
         ad = self.set_ad(ad_id)
         result = {
             'source_name': ad.name,
@@ -1990,11 +2729,23 @@ class AdUpload(object):
             result['error_message'] = (
                 f'Ad group {ad.ad_group_name!r} not found in account')
             return result
-        if ad.AdType == VIDEO_RESPONSIVE_AD and not ad.videoAssets:
-            result['status'] = 'failed'
-            result['error_message'] = (
-                f'Video ad {ad.name!r} names no YouTube video Google Ads '
-                'could find. Add its YouTube video id to the ad.')
+        try:
+            existing = (api.named_ad_id(ad.parent, ad.name)
+                        if takes_name(ad.AdType) else api.unnamed_ad_live_id(
+                            ad.parent, ad.ad_group_name, ad.name))
+        except (ValueError, requests.RequestException) as exc:
+            return utl.fail_result(result, exc)
+        if existing:
+            result['platform_id'] = existing
+            result['status'] = 'skipped_exists'
+            return result
+        if ad.AdType in ASSET_AD_TYPES:
+            try:
+                operations = api.asset_ad_operations(ad)
+            except (ValueError, requests.RequestException) as exc:
+                return utl.fail_result(result, exc)
+            _populate_aw_result(result, api.create_ad(ad, operations),
+                                'adGroupAdResult')
             return result
         if ad.check_exists(api, cu):
             result['status'] = 'skipped_exists'
@@ -2026,9 +2777,8 @@ class Ad(object):
         self.AdType = None
         self.marketingImage = None
         self.image = None
-        self.callToAction = None
-        self.youtubeVideoId = None
-        self.videoAssets = None
+        self.extra_headlines = None
+        self.extra_descriptions = None
         self.parent = None
         self.operand = None
         for k in ad_dict:
@@ -2056,10 +2806,11 @@ class Ad(object):
             self.marketingImage = self.marketingImage['mediaId']
         if self.image and not str(self.image).isdigit():
             self.image = self.image['mediaId']
-        final_ad_dict = {
-            'finalUrls': self.finalUrls,
-            'name': self.name
-        }
+        if not self.AdType:
+            self.AdType = 'responsiveSearchAd'
+        final_ad_dict = {'finalUrls': self.finalUrls}
+        if takes_name(self.AdType):
+            final_ad_dict['name'] = self.name
         if self.trackingUrlTemplate:
             final_ad_dict['trackingUrlTemplate'] = str(
                 self.trackingUrlTemplate)
@@ -2067,15 +2818,14 @@ class Ad(object):
         if suffix and suffix != 'nan':
             final_ad_dict['finalUrlSuffix'] = suffix
         ad_dict = {}
-        if not self.AdType:
-            self.AdType = 'responsiveSearchAd'
         if self.AdType == 'responsiveSearchAd':
             headlines = [self.headlinePart1, self.headlinePart2,
                          self.headlinePart3, self.shortHeadline,
-                         self.longHeadline]
+                         self.longHeadline, *pipe_list(self.extra_headlines)]
             headlines = [{'text': '{}'.format(x)} for x in headlines if x]
             ad_dict['headlines'] = headlines
-            descriptions = [self.description, self.description2]
+            descriptions = [self.description, self.description2,
+                            *pipe_list(self.extra_descriptions)]
             descriptions = [{'text': '{}'.format(x)} for x in descriptions if x]
             ad_dict['descriptions'] = descriptions
         if self.AdType == 'ExpandedTextAd':
@@ -2096,20 +2846,9 @@ class Ad(object):
             ad_dict['image'] = {'mediaId': self.image}
             ad_dict['name'] = '{}'.format(self.name)
             ad_dict['displayUrl'] = '{}'.format(self.displayUrl)
-        if self.AdType == VIDEO_RESPONSIVE_AD:
-            texts = {'headlines': [self.headlinePart1, self.headlinePart2,
-                                   self.headlinePart3],
-                     'longHeadlines': [self.longHeadline],
-                     'descriptions': [self.description, self.description2],
-                     'callToActions': [self.callToAction]}
-            ad_dict = {field: [{'text': str(x)} for x in values
-                               if str(x or '').strip()]
-                       for field, values in texts.items()}
-            ad_dict['videos'] = [{'asset': x} for x in self.videoAssets or []]
-            ad_dict = {field: items for field, items in ad_dict.items()
-                       if items}
         if ad_dict:
-            final_ad_dict[self.AdType] = ad_dict
+            key = AD_TYPE_KEYS.get(self.AdType, self.AdType)
+            final_ad_dict[key] = ad_dict
         return final_ad_dict
 
     def check_exists(self, api, cu):
@@ -2143,24 +2882,190 @@ class Ad(object):
         }
 
 
+_IMAGE_FIELDS = {
+    'marketingImages': AdUpload.marketing_images,
+    'squareMarketingImages': AdUpload.square_images,
+    'portraitMarketingImages': AdUpload.portrait_images,
+    'tallPortraitMarketingImages': AdUpload.tall_portrait_images}
+VIDEO_AD_COLS = (
+    AdUpload.videos, AdUpload.long_headlines, AdUpload.call_to_action,
+    AdUpload.breadcrumb1, AdUpload.breadcrumb2, AdUpload.logo_images,
+    AdUpload.companion_banner)
+ASSET_AD_COLS = (*VIDEO_AD_COLS, *_IMAGE_FIELDS.values())
+
 UPDATE_COLUMN_FIELDS = {
     'Campaign': {
         CampaignUpload.name: 'name', CampaignUpload.sd: 'startDateTime',
         CampaignUpload.ed: 'endDateTime', CampaignUpload.budget: None,
         CampaignUpload.method: None, CampaignUpload.location: None,
-        CampaignUpload.language: None},
-    'Adset': {AdGroupUpload.name: 'name', AdGroupUpload.bid_val: None},
+        CampaignUpload.language: None, CampaignUpload.device_bids: None},
+    'Adset': {AdGroupUpload.name: 'name', AdGroupUpload.bid_val: None,
+              AdGroupUpload.audience_mode: 'targetingSetting',
+              AdGroupUpload.audiences: None,
+              **dict.fromkeys(DEMOGRAPHICS),
+              AdGroupUpload.locations: None, AdGroupUpload.languages: None,
+              AdGroupUpload.channels: 'demandGenAdGroupSettings'},
     'Ad': {AdUpload.final_url: 'finalUrls',
            AdUpload.track_url: 'trackingUrlTemplate',
            AdUpload.final_url_suffix: 'finalUrlSuffix',
            AdUpload.display_url: 'displayUrl',
            **{col: 'responsiveSearchAd' for col in (
                AdUpload.headline1, AdUpload.headline2, AdUpload.headline3,
-               AdUpload.description, AdUpload.description2)}},
+               AdUpload.description, AdUpload.description2,
+               AdUpload.extra_headlines, AdUpload.extra_descriptions)},
+           **{col: AD_TYPE_KEYS[VIDEO_AD] for col in (
+               AdUpload.business_name, *VIDEO_AD_COLS)},
+           **dict.fromkeys(_IMAGE_FIELDS.values(),
+                           AD_TYPE_KEYS[DEMAND_GEN_IMAGE_AD])},
 }
+
+CRITERIA_COLUMNS = (*CRITERIA_KINDS, CampaignUpload.device_bids)
+ADGROUP_PLACE_COLUMNS = {AdGroupUpload.locations: 'location',
+                         AdGroupUpload.languages: 'language'}
+ADGROUP_CRITERIA_COLUMNS = (AdGroupUpload.audiences, *DEMOGRAPHICS,
+                            *ADGROUP_PLACE_COLUMNS)
 
 RSA_TEXT_COLS = tuple(col for col, field in UPDATE_COLUMN_FIELDS['Ad'].items()
                       if field == 'responsiveSearchAd')
+ONE_TEXT_COLS = (AdUpload.headline1, AdUpload.headline2, AdUpload.headline3,
+                 AdUpload.description, AdUpload.description2,
+                 AdUpload.business_name, AdUpload.breadcrumb1,
+                 AdUpload.breadcrumb2)
+_TEXTS, _TEXT, _PLAIN, _VIDEOS, _IMAGES, _CALLS = (
+    'texts', 'text', 'plain', 'videos', 'images', 'calls')
+_HEADLINES = (_TEXTS, (AdUpload.headline1, AdUpload.headline2,
+                       AdUpload.headline3, AdUpload.extra_headlines))
+_DESCRIPTIONS = (_TEXTS, (AdUpload.description, AdUpload.description2,
+                          AdUpload.extra_descriptions))
+_LONG_HEADLINES = (_TEXTS, (AdUpload.long_headlines,))
+_VIDEO = (_VIDEOS, (AdUpload.videos,))
+_LOGOS = (_IMAGES, (AdUpload.logo_images,))
+_BUSINESS = (_TEXT, (AdUpload.business_name,))
+_CRUMBS = {'breadcrumb1': (_PLAIN, (AdUpload.breadcrumb1,)),
+           'breadcrumb2': (_PLAIN, (AdUpload.breadcrumb2,))}
+ASSET_AD_FIELDS = {
+    AD_TYPE_KEYS[VIDEO_AD]: {
+        'headlines': _HEADLINES, 'longHeadlines': _LONG_HEADLINES,
+        'descriptions': _DESCRIPTIONS,
+        'callToActions': (_TEXTS, (AdUpload.call_to_action,)),
+        'businessName': _BUSINESS, **_CRUMBS, 'videos': _VIDEO,
+        'logoImages': _LOGOS,
+        'companionBanners': (_IMAGES, (AdUpload.companion_banner,))},
+    AD_TYPE_KEYS[DEMAND_GEN_VIDEO_AD]: {
+        'headlines': _HEADLINES, 'longHeadlines': _LONG_HEADLINES,
+        'descriptions': _DESCRIPTIONS, 'videos': _VIDEO, 'logoImages': _LOGOS,
+        **_CRUMBS, 'businessName': _BUSINESS,
+        'callToActions': (_CALLS, (AdUpload.call_to_action,))},
+    AD_TYPE_KEYS[DEMAND_GEN_IMAGE_AD]: {
+        **{field: (_IMAGES, (col,)) for field, col in _IMAGE_FIELDS.items()},
+        'logoImages': _LOGOS,
+        'headlines': _HEADLINES,
+        'descriptions': _DESCRIPTIONS,
+        'businessName': (_PLAIN, (AdUpload.business_name,)),
+        'callToActionText': (_PLAIN, (AdUpload.call_to_action,))}}
+AD_BODY_COLS = tuple(
+    col for col, field in UPDATE_COLUMN_FIELDS['Ad'].items()
+    if field == 'responsiveSearchAd' or field in ASSET_AD_FIELDS)
+ASSET_AD_REQUIRED = {
+    AD_TYPE_KEYS[VIDEO_AD]: (
+        ('headlines', 'longHeadlines', 'descriptions', 'videos'),
+        'A video responsive ad needs a headline, a long headline, a '
+        'description and a video.'),
+    AD_TYPE_KEYS[DEMAND_GEN_VIDEO_AD]: (
+        ('businessName', 'headlines', 'descriptions', 'videos'),
+        'A Demand Gen video ad needs a business name, a headline, a '
+        'description and a YouTube video.'),
+    AD_TYPE_KEYS[DEMAND_GEN_IMAGE_AD]: (
+        ('businessName', 'headlines', 'descriptions', 'logoImages',
+         tuple(_IMAGE_FIELDS)),
+        'A Demand Gen image ad needs a business name, a headline, a '
+        'description, a logo and at least one image.'),
+}
+DEMAND_GEN_TEXT_LIMITS = {
+    AD_TYPE_KEYS[DEMAND_GEN_VIDEO_AD]: {
+        'headlines': 40, 'longHeadlines': 90, 'descriptions': 90,
+        'businessName': 25},
+    AD_TYPE_KEYS[DEMAND_GEN_IMAGE_AD]: {
+        'headlines': 30, 'descriptions': 90, 'businessName': 25},
+}
+DEMAND_GEN_MOST = 5
+YOUTUBE_ID = re.compile(r'[\w-]+')
+
+
+def asset_text_problems(key, row):
+    """What in a Demand Gen ad's copy Google would refuse, each a short
+    phrase such as ``6 descriptions``."""
+    problems = []
+    for field, limit in DEMAND_GEN_TEXT_LIMITS.get(key, {}).items():
+        texts = _cell_texts(row, ASSET_AD_FIELDS[key][field][1])
+        label = _snake(field).replace('_', ' ')
+        long_ones = sum(len(text) > limit for text in texts)
+        if long_ones:
+            problems.append(
+                f'{long_ones} of the {label} over {limit} characters')
+        if len(texts) > DEMAND_GEN_MOST and field != 'businessName':
+            problems.append(f'{len(texts)} {label}')
+    return problems
+
+
+def missing_asset_parts(key, row, columns=None):
+    """What an asset-built ad of type ``key`` lacks, or ``''``; with
+    ``columns`` only the parts those edited cells feed."""
+    fields = ASSET_AD_FIELDS[key]
+    groups, message = ASSET_AD_REQUIRED[key]
+    for group in groups:
+        cells = [cell for field in ((group,) if isinstance(group, str)
+                                    else group)
+                 for cell in fields[field][1]]
+        if columns is not None and not set(cells) & set(columns):
+            continue
+        if not _cell_texts(row, cells):
+            return message
+    return ''
+
+
+def _cell_texts(row, cells):
+    """The non-blank texts of ``cells`` in order, one per ``|`` part."""
+    texts = []
+    for cell in cells:
+        value = row.get(cell)
+        texts += ([cell_text(value)] if cell in ONE_TEXT_COLS
+                  else pipe_list(value))
+    return [text for text in texts if text]
+
+
+def _asset_values(kind, texts):
+    """``(asset type, values)`` for a Videos or Demand Gen Call to Action
+    cell's parts, refusing one Google cannot hold."""
+    if kind == _VIDEOS:
+        if not all(YOUTUBE_ID.fullmatch(text) for text in texts):
+            raise ValueError(
+                'Videos takes YouTube video ids with | between them, such '
+                'as dQw4w9WgXcQ, not links.')
+        return YOUTUBE_VIDEO, texts
+    actions = [_enum_word(text) for text in texts]
+    wrong = [action for action in actions
+             if not CALL_TO_ACTION_VALUE.fullmatch(action)]
+    if wrong:
+        raise ValueError(
+            f'Call to Action "{wrong[0]}" is not a button Google Ads '
+            'offers a Demand Gen video ad. Use its action, such as '
+            'LEARN_MORE or SHOP_NOW.')
+    return CALL_TO_ACTION, actions
+
+
+def _image_asset(customer, image_id):
+    """An image asset's resource name from a media cell's id, which a
+    blank-holding column reads as a float."""
+    if image_id.endswith('.0'):
+        image_id = image_id[:-2]
+    if not image_id.isdigit():
+        raise ValueError(
+            f'"{image_id}" is not an image in this Google Ads account. '
+            'Upload the image in Google Ads, then paste the asset id it '
+            'shows, such as 123456789.')
+    return f'customers/{customer}/assets/{image_id}'
+
 
 UPDATE_SERVICES = {
     'Campaign': ('campaigns', 'campaignOperation'),
@@ -2168,8 +3073,13 @@ UPDATE_SERVICES = {
     'Ad': ('ads', 'adOperation'),
 }
 
-CLEARABLE_UPDATE_COLS = frozenset((AdUpload.track_url, AdUpload.display_url,
-                                   AdUpload.final_url_suffix))
+CLEARABLE_UPDATE_COLS = frozenset((
+    AdUpload.track_url, AdUpload.display_url, AdUpload.final_url_suffix,
+    AdUpload.extra_headlines, AdUpload.extra_descriptions,
+    AdUpload.call_to_action, AdUpload.breadcrumb1, AdUpload.breadcrumb2,
+    AdUpload.companion_banner,
+    *ADGROUP_CRITERIA_COLUMNS, AdGroupUpload.audience_mode,
+    AdGroupUpload.channels))
 
 
 class CreativeUpload(utl.BaseCreativeStore):

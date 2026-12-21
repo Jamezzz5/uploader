@@ -83,6 +83,18 @@ def split_list(value):
     return out
 
 
+def cell_text(value):
+    """A cell as trimmed text, ``''`` for None, NaN, NaT and ``<NA>``."""
+    text = str(value if value is not None else '').strip()
+    return '' if text.lower() in ('nan', 'nat', 'none', '<na>') else text
+
+
+def pipe_list(value):
+    """The non-blank ``|`` parts of a cell; commas stay inside a part."""
+    parts = [part.strip() for part in cell_text(value).split('|')]
+    return [part for part in parts if part and part.lower() != 'nan']
+
+
 def snapshot_values(row, columns):
     """JSON-safe dict of ``columns`` pulled from an upload config row.
 

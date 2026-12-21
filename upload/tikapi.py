@@ -20,6 +20,7 @@ import itertools
 import json
 import logging
 import os
+import re
 import sys
 import time
 import unicodedata
@@ -93,6 +94,20 @@ IMAGE_MAX_PIXELS = 3686400
 IMAGE_PLACEMENTS = frozenset((
     'PLACEMENT_PANGLE', 'PLACEMENT_GLOBAL_APP_BUNDLE'))
 EMOJI_START = 0x2190
+MEDIA_INFO_BATCH = 60
+SIGNATURE_CHARS = 12
+_SIGNED_NAME = re.compile(rf'_([0-9a-f]{{{SIGNATURE_CHARS}}})(\.[^.]*)?$')
+
+
+def original_file_name(file_name, signature=''):
+    """A media file's name without the ``_<MD5 start>`` that
+    ``TikApi.upload_asset`` added, kept whole when ``signature`` differs."""
+    name = str(file_name or '')
+    signed = _SIGNED_NAME.search(name)
+    if not signed or (signature and not str(signature).lower().startswith(
+            signed.group(1))):
+        return name
+    return f"{name[:signed.start()]}{signed.group(2) or ''}"
 
 
 def hashtag_key(value):
@@ -755,12 +770,40 @@ class TikApi(object):
 
     def _read_media(self, kind, media_id):
         """One ``video`` or ``image`` info row, ``{}`` until TikTok has it."""
-        rows = _media_rows(self._get(
-            _api_url(f'/file/{kind}/ad/info/'), params={
-                'advertiser_id': self.advertiser_id,
-                f'{kind}_ids': json.dumps([str(media_id)])}))
+        rows = self._media_info(kind, [media_id])
         return next((item for item in rows
                      if str(item.get(f'{kind}_id')) == str(media_id)), {})
+
+    def _media_info(self, kind, media_ids):
+        """The ``video`` or ``image`` info rows TikTok has for
+        ``media_ids``; a refused call raises ``ValueError``."""
+        return _media_rows(self._get(
+            _api_url(f'/file/{kind}/ad/info/'), params={
+                'advertiser_id': self.advertiser_id,
+                f'{kind}_ids': json.dumps([str(i) for i in media_ids])}))
+
+    def media_file_names(self, video_ids=(), image_ids=()):
+        """``{media id: file name}`` for Asset Library media; a batch
+        TikTok refuses is logged and left out, as a name only labels."""
+        names = {}
+        for kind, media_ids in (('video', video_ids), ('image', image_ids)):
+            wanted = list(dict.fromkeys(str(i) for i in media_ids if i))
+            for start in range(0, len(wanted), MEDIA_INFO_BATCH):
+                batch = wanted[start:start + MEDIA_INFO_BATCH]
+                try:
+                    rows = self._media_info(kind, batch)
+                except (ValueError,
+                        requests.exceptions.RequestException) as exc:
+                    logging.warning(
+                        'TikTok file names not read for %s %s ids: %s',
+                        len(batch), kind, exc)
+                    continue
+                names.update(
+                    (str(row[f'{kind}_id']), original_file_name(
+                        row['file_name'], row.get('signature')))
+                    for row in rows if isinstance(row, dict)
+                    and row.get(f'{kind}_id') and row.get('file_name'))
+        return names
 
     def get_image_info(self, image_id):
         """Return validated image metadata for local or supplied asset IDs."""
@@ -1074,7 +1117,7 @@ class TikApi(object):
         except IOError as e:
             return '', f'Could not read {file_path}: {e}'
         stem, extension = os.path.splitext(file_name)
-        file_name = f'{stem[:60]}_{signature[:12]}{extension}'
+        file_name = f'{stem[:60]}_{signature[:SIGNATURE_CHARS]}{extension}'
         data = {'advertiser_id': self.advertiser_id,
                 'upload_type': UPLOAD_TYPE_FILE,
                 'file_name': file_name,

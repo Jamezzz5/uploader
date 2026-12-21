@@ -19,6 +19,19 @@ base_url = 'https://www.googleapis.com/dfareporting'
 # tracking creative, which has no asset.
 TRACKING_AD_TYPE = 'AD_SERVING_TRACKING'
 TRACKING_CREATIVE_TYPE = 'TRACKING_TEXT'
+DEFAULT_TAG_FORMAT = 'PLACEMENT_TAG_TRACKING'
+DEFAULT_PRICING_TYPE = 'PRICING_TYPE_CPM'
+NANOS = 10 ** 9
+PERIOD_EXAMPLE = '2026-10-01:2026-10-31:500000:4.5'
+PERIOD_SHAPE = ('Pricing period "{period}" is not start:end:units:rate '
+                f'with YYYY-MM-DD dates, such as {PERIOD_EXAMPLE}.')
+PERIOD_OUTSIDE = ("Pricing period {period} is outside the placement's "
+                  'dates, {start} to {end}. Move the period or the '
+                  "placement's start and end dates.")
+FLIGHTED_PERIODS = ('CM360 works out the pricing periods of a flighted '
+                    'placement itself, so change them in CM360.')
+_PERIOD_UNITS = re.compile(r'[0-9]*')
+_PERIOD_RATE = re.compile(r'([0-9]+)(?:\.([0-9]{1,9}))?')
 
 # Extension -> creativeAssets assetIdentifier type. Images cover the
 # standard display path; anything else best-efforts to HTML.
@@ -46,6 +59,11 @@ def placement_archived(place):
     """Whether a ``get_place_id_dict`` row is archived, which CM360 keeps
     listing beside a live placement of the same name."""
     return place.get('activeStatus') in ARCHIVED_PLACEMENT_STATUSES
+
+
+def creative_names(cell):
+    """The creative names an ad's ``|`` separated cell lists, each once."""
+    return list(dict.fromkeys(utl.pipe_list(cell)))
 
 
 def campaign_lookup(api, dcm_object, campaign_id):
@@ -170,12 +188,124 @@ def ad_time(value, end=False):
         return ''
 
 
+def _iso_day(value):
+    """``value`` as CM360 spells a date, '' when it is not one."""
+    parsed = pd.to_datetime(str(value), errors='coerce')
+    return '' if pd.isnull(parsed) else parsed.strftime('%Y-%m-%d')
+
+
 def _to_dcm_date(col, value):
     """Normalize a spreadsheet value to CM360's date format."""
-    parsed = pd.to_datetime(str(value), errors='coerce')
-    if pd.isnull(parsed):
+    day = _iso_day(value)
+    if not day:
         raise ValueError(f'Unparseable date for {col}: {value!r}')
-    return parsed.strftime('%Y-%m-%d')
+    return day
+
+
+def rate_nanos(rate):
+    """A rate in currency units as CM360's ``rateOrCostNanos`` string,
+    worked on the digits since a float would round the nanos."""
+    match = _PERIOD_RATE.fullmatch(str(rate).strip())
+    if not match:
+        raise ValueError(f'{rate!r} is not a rate such as 4.5.')
+    whole, decimals = match.group(1), match.group(2) or ''
+    return str(int(whole) * NANOS + int(decimals.ljust(9, '0')))
+
+
+def nanos_rate(nanos):
+    """CM360's ``rateOrCostNanos`` in currency units, '' when none."""
+    if nanos in (None, ''):
+        return ''
+    whole, decimals = divmod(int(nanos), NANOS)
+    return f'{whole}.{decimals:09d}'.rstrip('0').rstrip('.')
+
+
+def _pricing_period(token):
+    """One ``start:end:units:rate`` period in CM360's own shape."""
+    try:
+        start, end, units, rate = (part.strip() for part in token.split(':'))
+        if (not _PERIOD_UNITS.fullmatch(units)
+                or any(_iso_day(day) != day for day in (start, end))):
+            raise ValueError(token)
+        nanos = rate_nanos(rate) if rate else ''
+    except ValueError:
+        raise ValueError(PERIOD_SHAPE.format(period=token)) from None
+    if end < start:
+        raise ValueError(f'Pricing period "{token}" ends before it starts.')
+    period = {'startDate': start, 'endDate': end}
+    if units:
+        period['units'] = str(int(units))
+    if nanos:
+        period['rateOrCostNanos'] = nanos
+    return period
+
+
+def pricing_periods(cell):
+    """The ``pricingPeriods`` a cell of ``|`` separated
+    ``start:end:units:rate`` periods lists, int64s as strings."""
+    return [_pricing_period(token) for token in utl.pipe_list(cell)]
+
+
+def pricing_periods_cell(periods):
+    """The cell :func:`pricing_periods` reads back into ``periods``."""
+    return '|'.join(_period_token(period) for period in periods or [])
+
+
+def _period_token(period):
+    units = period.get('units')
+    return ':'.join((
+        _to_dcm_date('startDate', period.get('startDate')),
+        _to_dcm_date('endDate', period.get('endDate')),
+        '' if units in (None, '') else str(int(units)),
+        nanos_rate(period.get('rateOrCostNanos'))))
+
+
+def placed_periods(cell, start, end):
+    """The cell's pricing periods, refusing one outside the placement's
+    ``start`` to ``end`` before anything is sent."""
+    return _periods_within(pricing_periods(cell), start, end)
+
+
+def _periods_within(periods, start, end):
+    first, last = _iso_day(start), _iso_day(end)
+    for period in periods:
+        if ((first and period['startDate'] < first)
+                or (last and period['endDate'] > last)):
+            raise ValueError(PERIOD_OUTSIDE.format(
+                period=_period_token(period),
+                start=first or 'no start', end=last or 'no end'))
+    return periods
+
+
+def prices_no_period(schedule):
+    """Whether the live ``schedule`` has no period but the one CM360
+    makes itself, spanning its dates with no units and no rate."""
+    periods = schedule.get('pricingPeriods') or []
+    if len(periods) != 1:
+        return not periods
+    period = periods[0]
+    return (all(_iso_day(period.get(key)) == _iso_day(schedule.get(key))
+                for key in ('startDate', 'endDate'))
+            and not int(period.get('units') or 0)
+            and not int(period.get('rateOrCostNanos') or 0))
+
+
+def _replacing_periods(schedule, periods):
+    """``periods`` replacing the live ``schedule``'s, each keeping the
+    comment the live period on the same dates carries."""
+    if schedule.get('flighted'):
+        raise ValueError(FLIGHTED_PERIODS)
+    _periods_within(periods, schedule.get('startDate'),
+                    schedule.get('endDate'))
+    comments = {
+        (_iso_day(live.get('startDate')), _iso_day(live.get('endDate'))):
+        live.get('pricingComment')
+        for live in schedule.get('pricingPeriods') or []}
+    for period in periods:
+        comment = comments.get((period['startDate'], period['endDate']))
+        if comment:
+            period['pricingComment'] = comment
+    return periods
 
 
 class DcApi(object):
@@ -581,11 +711,17 @@ class DcApi(object):
                 f'No update support for DCM level: {object_level}')
         body = {}
         dates = {}
+        periods = None
         for col, value in (changes or {}).items():
             if col not in fields:
                 raise ValueError(f'Column not updatable: {col}')
             if col in DATE_UPDATE_COLS:
                 dates[fields[col]] = _to_dcm_date(col, value)
+            elif col == PlacementUpload.pricingPeriods:
+                periods = pricing_periods(value)
+                if not periods:
+                    raise ValueError('Type at least one pricing period, '
+                                     f'such as {PERIOD_EXAMPLE}.')
             elif object_level == 'Ad' and col in ('startTime', 'endTime'):
                 stamp = ad_time(value, end=col == 'endTime')
                 if not stamp:
@@ -593,29 +729,33 @@ class DcApi(object):
                 body[fields[col]] = stamp
             else:
                 body[fields[col]] = str(value)
-        if not body and not dates:
+        if not body and not dates and periods is None:
             raise ValueError('No changes supplied.')
-        if dates and object_level == 'Adset':
+        if (dates or periods is not None) and object_level == 'Adset':
             body['pricingSchedule'] = self._live_pricing_schedule(
-                platform_id, dates)
+                platform_id, dates, periods)
         elif dates:
             body.update(dates)
         return segment, body
 
-    def _live_pricing_schedule(self, platform_id, dates):
-        """Overlay dates on a placement's complete pricing schedule."""
+    def _live_pricing_schedule(self, platform_id, dates, periods=None):
+        """Overlay dates and changed ``periods`` on a placement's whole
+        pricing schedule, as a part sent alone could drop the rest."""
         placement = self.get_placement(platform_id)
         schedule = placement.get('pricingSchedule')
         if not isinstance(schedule, dict) or not schedule:
             err = placement.get('error') or {}
             detail = (err.get('message')
                       or 'no pricingSchedule in the response')
+            what = 'dates' if periods is None else 'pricing periods'
             raise ValueError(
                 'Could not read the live placement to update its '
-                f'dates ({detail}) — refusing to guess the '
+                f'{what} ({detail}) — refusing to guess the '
                 'pricingSchedule.')
         schedule = dict(schedule)
         schedule.update(dates)
+        if periods is not None:
+            schedule['pricingPeriods'] = _replacing_periods(schedule, periods)
         return schedule
 
     def get_placement(self, platform_id):
@@ -998,9 +1138,11 @@ class PlacementUpload(object):
     startDate = 'startDate'
     endDate = 'endDate'
     pricingType = 'pricingType'
+    pricingPeriods = 'pricingPeriods'
     width = 'width'
     height = 'height'
-    snapshot_cols = [site, startDate, endDate, pricingType, compatibility]
+    snapshot_cols = [site, startDate, endDate, pricingType, compatibility,
+                     pricingPeriods]
 
     @staticmethod
     def settings_from_live(fields):
@@ -1064,17 +1206,30 @@ class PlacementUpload(object):
         total_placements = str(len(self.config))
         results = []
         for idx, p_id in enumerate(self.config):
-            placement = self.set_placement(p_id, api)
             logging.info('Uploading placement {} of {}.  '
-                         'Placement Name: {}'.format(idx + 1, total_placements,
-                                                     placement.name))
-            result = self.upload_placement(api, placement)
+                         'Placement Name: {}'.format(
+                             idx + 1, total_placements,
+                             self.config[p_id].get(self.name)))
+            result = self.upload_row(api, p_id)
             result['pushed_values'] = utl.snapshot_values(
                 self.config[p_id], self.snapshot_cols)
             results.append(result)
         logging.info('Pausing for 30s while campaigns finish uploading.')
         self.attach_placement_tags(api, results)
         return results
+
+    def upload_row(self, api, placement_id):
+        """One row's result, its pricing periods checked before building
+        the placement makes any missing site."""
+        row = self.config[placement_id]
+        try:
+            placed_periods(row.get(self.pricingPeriods),
+                           row.get(self.startDate), row.get(self.endDate))
+        except ValueError as exc:
+            return utl.fail_result(
+                utl.new_result('Adset', row.get(self.name), 'DCM'), exc)
+        return self.upload_placement(
+            api, self.set_placement(placement_id, api))
 
     @staticmethod
     def attach_placement_tags(api, results):
@@ -1159,8 +1314,8 @@ class PlacementUpload(object):
 class Placement(object):
     __slots__ = ['name', 'campaignId', 'compatibility', 'siteId', 'size',
                  'width', 'height', 'paymentSource', 'tagFormats', 'startDate',
-                 'endDate', 'pricingType', 'upload_dict', 'api', 'upload',
-                 'site', 'campaign']
+                 'endDate', 'pricingType', 'pricingPeriods', 'upload_dict',
+                 'api', 'upload', 'site', 'campaign']
 
     def __init__(self, cam_dict, api=None, upload=True):
         # Default every slot — a column missing from the upload file
@@ -1188,8 +1343,6 @@ class Placement(object):
         else:
             logging.warning('{} needs campaignId'.format(self.name))
             cid = ''
-        if not self.tagFormats:
-            self.tagFormats = 'PLACEMENT_TAG_TRACKING'
         if not self.compatibility:
             self.compatibility = 'DISPLAY'
         p_dict = {
@@ -1202,14 +1355,23 @@ class Placement(object):
                 'width': '{}'.format(self.width)
             },
             'paymentSource': '{}'.format(self.paymentSource),
-            'tagFormats': utl.split_list(self.tagFormats),
-            'pricingSchedule': {
-                'startDate': '{}'.format(self.startDate),
-                'endDate': '{}'.format(self.endDate),
-                'pricingType': '{}'.format('PRICING_TYPE_CPM')
-            },
+            'tagFormats': (utl.split_list(self.tagFormats)
+                           or [DEFAULT_TAG_FORMAT]),
+            'pricingSchedule': self.pricing_schedule(),
         }
         return p_dict
+
+    def pricing_schedule(self):
+        """The placement's ``pricingSchedule``: its dates, pricing type
+        (CPM when blank) and any periods; never ``flighted``."""
+        schedule = {
+            'startDate': f'{self.startDate}', 'endDate': f'{self.endDate}',
+            'pricingType': (str(self.pricingType or '').strip()
+                            or DEFAULT_PRICING_TYPE)}
+        if periods := placed_periods(self.pricingPeriods, self.startDate,
+                                     self.endDate):
+            schedule['pricingPeriods'] = periods
+        return schedule
 
     def get_site_id(self, api):
         if not self.site:
@@ -1413,8 +1575,8 @@ class AdUpload(object):
         cu = CreativeUpload()
         if not self.config:
             return cu
-        names = {str(row[self.creative]) for row in self.config.values()
-                 if row.get(self.creative)}
+        names = {name for row in self.config.values()
+                 for name in creative_names(row.get(self.creative))}
         local = [n for n in names
                  if os.path.isfile(os.path.join(cu.creative_path, n))]
         if not local:
@@ -1431,10 +1593,10 @@ class AdUpload(object):
         results = []
         for idx, a_id in enumerate(self.config):
             ad = self.set_ad(a_id, api)
-            if not ad.creativeId and ad.creative:
+            if not ad.creativeIds and ad.creative:
                 # Fresh creatives miss the campaign-scoped listing.
-                ad.creativeId = cu.get_id(str(ad.creative))
-                if ad.creativeId:
+                ad.resolve_creatives(api, cu)
+                if ad.creativeIds:
                     ad.upload_dict = ad.create_ad_dict()
             if (not ad.creativeId and not ad.is_tracking()
                     and ad.campaignId and ad.placementIds
@@ -1488,9 +1650,10 @@ class AdUpload(object):
                 result['platform_id'] = existing[0]
             result['status'] = 'skipped_exists'
             return result
-        if ad.is_tracking() and ad.creative and not ad.creativeId:
+        names = creative_names(ad.creative)
+        if ad.is_tracking() and names and not ad.creativeId:
             ad.creativeId = tracking_creative_id(
-                api, ad.campaignId, str(ad.creative))
+                api, ad.campaignId, names[0])
             ad.upload_dict = ad.create_ad_dict()
         _populate_dcm_result(
             result, api.create_entity(ad, entity_name='ads'))
@@ -1503,7 +1666,7 @@ class AdUpload(object):
 
 class Ad(object):
     __slots__ = ['name', 'campaign', 'campaignId', 'placement',
-                 'placementId', 'placementIds', 'creative', 'creativeId',
+                 'placementId', 'placementIds', 'creative', 'creativeIds',
                  'active', 'type', 'startTime', 'endTime', 'upload_dict',
                  'api', 'upload', 'clickThroughUrl']
 
@@ -1515,7 +1678,7 @@ class Ad(object):
         self.placementId = None
         self.placementIds = []
         self.creative = None
-        self.creativeId = None
+        self.creativeIds = []
         self.active = True
         self.type = 'AD_SERVING_STANDARD_AD'
         self.startTime = None
@@ -1562,10 +1725,29 @@ class Ad(object):
                     logging.warning(
                         f'{self.name}: bad placementId {p!r}')
         campaign_lookup(api, 'creative', self.campaignId)
-        if self.creative:
-            cre = api.get_id(api.creative_dict, self.creative)
-            if cre:
-                self.creativeId = cre[0]
+        self.resolve_creatives(api)
+
+    @property
+    def creativeId(self):
+        """The first creative's id; setting it leaves that one alone."""
+        return self.creativeIds[0] if self.creativeIds else None
+
+    @creativeId.setter
+    def creativeId(self, value):
+        self.creativeIds = [value] if value else []
+
+    def resolve_creatives(self, api, store=None):
+        """Set the ids of every creative the cell names, from the
+        campaign's listing or ``store``; all or none."""
+        ids = []
+        for name in creative_names(self.creative):
+            listed = api.get_id(api.creative_dict, name)
+            found = listed[0] if listed else store and store.get_id(name)
+            if not found:
+                return
+            ids.append(found)
+        if ids:
+            self.creativeIds = ids
 
     def is_tracking(self):
         return str(self.type) == TRACKING_AD_TYPE
@@ -1627,13 +1809,15 @@ class Ad(object):
                 {'placementId': int(pid), 'active': True}
                 for pid in self.placementIds],
         }
-        if self.creativeId:
+        assigned = (self.creativeIds[:1] if self.is_tracking()
+                    else self.creativeIds)
+        if assigned:
             ad_dict['creativeRotation'] = {
                 'creativeAssignments': [{
-                    'creativeId': int(self.creativeId),
+                    'creativeId': int(creative_id),
                     'active': True,
                     'clickThroughUrl': self.click_through_url(),
-                }],
+                } for creative_id in assigned],
             }
         if self.startTime:
             ad_dict['startTime'] = utl.start_not_past(str(self.startTime))
@@ -1735,6 +1919,7 @@ UPDATE_COLUMN_FIELDS = {
         PlacementUpload.name: 'name',
         PlacementUpload.startDate: 'startDate',
         PlacementUpload.endDate: 'endDate',
+        PlacementUpload.pricingPeriods: 'pricingPeriods',
     },
     'Ad': {
         AdUpload.name: 'name', AdUpload.startTime: 'startTime',
