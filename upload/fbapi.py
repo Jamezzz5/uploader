@@ -38,6 +38,7 @@ config_path = os.path.join(utl.config_file_path, fb_path)
 log = logging.getLogger()
 CANDIDATE_DETAIL = ('audience_size_lower_bound',
                     'audience_size_upper_bound', 'path')
+MEDIA_NAME_BATCH = 50
 
 
 def _multi_advertiser_status(value):
@@ -57,15 +58,202 @@ def _existing_ad(ads, name, parent):
                  and ad['adset_id'] == parent[0]), None)
 
 
+LOCATION_KEYS = {'city': 'cities', 'region': 'regions', 'zip': 'zips',
+                 'geo_market': 'geo_markets', 'custom': 'custom_locations'}
+LOCATION_EXCLUDE = 'exclude-'
+LOCATION_UNITS = {'mi': 'mile', 'km': 'kilometer'}
+LOCATION_UNIT_CELLS = {unit: short for short, unit in LOCATION_UNITS.items()}
+LOCATION_RADIUS_KINDS = ('city', 'custom')
+LOCATION_FORMAT = (
+    'Write locations as type::key, separated by |, for example '
+    'city::2420379~25mi|region::3847|zip::US:94107|geo_market::DMA:807'
+    '|custom::37.77;-122.41~10mi|exclude-city::2490299.')
+CAMPAIGN_BUDGET = 'campaign'
+CAMPAIGN_HOLDS_BUDGET = (
+    "This ad set spends its campaign's budget. Change Campaign Budget "
+    'on the Campaign tab instead.')
+DYNAMIC_FORMAT = 'DYNAMIC'
+DYNAMIC_ADSET = 'TRUE'
+BODY_SEPARATOR = '||'
+FEED_FORMATS = {(True, False): 'SINGLE_IMAGE', (False, True): 'SINGLE_VIDEO',
+                (True, True): 'AUTOMATIC_FORMAT'}
+COPY_NOT_EDITABLE = (
+    "This ad's text is set by its post, as dynamic creative options or "
+    'per placement on Meta. Edit it in Ads Manager.')
+
+
+def is_dynamic(value):
+    """Whether a creative format cell says dynamic creative."""
+    return utl.cell_text(value).upper() == DYNAMIC_FORMAT
+
+
+def holds_dynamic(value):
+    """Whether an ad set's dynamic creative cell says it is one."""
+    return utl.cell_text(value).upper() == DYNAMIC_ADSET
+
+
+def dynamic_adset_cell(value):
+    """An ad set's dynamic creative cell as written, ``TRUE`` or ''."""
+    return DYNAMIC_ADSET if holds_dynamic(value) else ''
+
+
+def dynamic_bodies(cell):
+    """A dynamic ad's primary text options, split on ``||`` since a
+    single ``|`` may sit inside one text."""
+    parts = map(str.strip, utl.cell_text(cell).split(BODY_SEPARATOR))
+    return [part for part in parts if part]
+
+
+def dynamic_options(column, cell):
+    """The options one cell of a dynamic creative ad lists."""
+    if column == AdUpload.body:
+        return dynamic_bodies(cell)
+    return [part for part in utl.cell_text(cell).split('|') if part.strip()]
+
+
+def _feed_texts(values):
+    """Text options as Meta's asset feed lists them, blanks left out."""
+    return [{'text': str(value).strip()} for value in values
+            if str(value).strip()]
+
+
+def asset_feed_spec(media, titles, body, descriptions, actions, display_url,
+                    links):
+    """A dynamic creative ad's ``asset_feed_spec``: every option it may
+    show for Meta to mix, empty lists left out as Meta refuses them."""
+    images, videos = media.get('images') or [], media.get('videos') or []
+    shown = utl.cell_text(display_url)
+    display = {'display_url': shown} if shown else {}
+    urls = [{'website_url': str(link).strip(), **display}
+            for link in links if str(link).strip()]
+    feed = {'images': images, 'videos': videos,
+            'bodies': _feed_texts(dynamic_bodies(body)),
+            'titles': _feed_texts(titles),
+            'descriptions': _feed_texts(descriptions), 'link_urls': urls,
+            'call_to_action_types': utl.split_list(actions)}
+    spec = {key: value for key, value in feed.items() if value}
+    ad_format = FEED_FORMATS.get((bool(images), bool(videos)))
+    if ad_format:
+        spec['ad_formats'] = [ad_format]
+    return spec
+
+
+def _location_number(text, section):
+    """A radius or coordinate as a number, whole when it is whole."""
+    try:
+        value = float(text)
+    except ValueError:
+        raise ValueError(
+            f'Location {section!r} has {text!r} where a number belongs. '
+            f'{LOCATION_FORMAT}')
+    return int(value) if value.is_integer() else value
+
+
+def _number_text(value):
+    """A number as the locations cell spells it: no trailing ``.0``."""
+    value = float(value)
+    return str(int(value)) if value.is_integer() else repr(value)
+
+
+def _location_entry(kind, value, section):
+    """One locations value as Meta's targeting spec takes it: a key, or
+    a custom location's coordinates, with any radius."""
+    place, marker, radius = value.partition('~')
+    if kind == 'custom':
+        latitude, sep, longitude = place.partition(';')
+        if not sep:
+            raise ValueError(
+                f'Location {section!r} needs latitude;longitude. '
+                f'{LOCATION_FORMAT}')
+        entry = {'latitude': _location_number(latitude, section),
+                 'longitude': _location_number(longitude, section)}
+    elif place:
+        entry = {'key': place}
+    else:
+        raise ValueError(
+            f'Location {section!r} names no place. {LOCATION_FORMAT}')
+    if not marker:
+        return entry
+    unit = LOCATION_UNITS.get(radius[-2:])
+    if kind not in LOCATION_RADIUS_KINDS or not unit:
+        raise ValueError(
+            f'Location {section!r} has a radius Meta cannot take: only a '
+            f'city or a custom location has one, in mi or km. '
+            f'{LOCATION_FORMAT}')
+    entry.update(radius=_location_number(radius[:-2], section),
+                 distance_unit=unit)
+    return entry
+
+
+def parse_locations(cell):
+    """``(geo_locations, excluded_geo_locations)`` parts from an ad set's
+    ``type::key,key|exclude-type::key`` locations cell."""
+    included, excluded = {}, {}
+    for section in utl.pipe_list(cell):
+        kind, sep, values = section.partition('::')
+        into = included
+        if kind.startswith(LOCATION_EXCLUDE):
+            kind, into = kind[len(LOCATION_EXCLUDE):], excluded
+        key = LOCATION_KEYS.get(kind)
+        if not (sep and key):
+            raise ValueError(
+                f'Location {section!r} is not a type the uploader knows. '
+                f'{LOCATION_FORMAT}')
+        into.setdefault(key, []).extend(
+            _location_entry(kind, value.strip(), section)
+            for value in values.split(','))
+    return included, excluded
+
+
+def _location_value(kind, entry):
+    """One place as the locations cell spells it."""
+    if kind == 'custom':
+        value = (f"{_number_text(entry['latitude'])};"
+                 f"{_number_text(entry['longitude'])}")
+    else:
+        value = str(entry['key'])
+    if kind not in LOCATION_RADIUS_KINDS or not entry.get('radius'):
+        return value
+    unit = LOCATION_UNIT_CELLS.get(entry.get('distance_unit'), 'mi')
+    return f"{value}~{_number_text(entry['radius'])}{unit}"
+
+
+def locations_cell(included, excluded=None):
+    """The locations cell for Meta's included and excluded
+    ``geo_locations``, the inverse of :func:`parse_locations`."""
+    tokens = []
+    for prefix, geo in (('', included), (LOCATION_EXCLUDE, excluded)):
+        for kind, key in LOCATION_KEYS.items():
+            tokens += [f'{prefix}{kind}::{_location_value(kind, entry)}'
+                       for entry in (geo or {}).get(key) or []]
+    return utl.join_list(tokens)
+
+
+def merge_locations(targeting, cell):
+    """``targeting`` with the locations cell's places added."""
+    fields = (Targeting.Field.geo_locations,
+              Targeting.Field.excluded_geo_locations)
+    for field, geo in zip(fields, parse_locations(cell)):
+        for key, entries in geo.items():
+            targeting.setdefault(field, {}).setdefault(key, []).extend(
+                entries)
+    return targeting
+
+
 class FbApi(object):
     saved_audience = 'savedaudience'
     custom_audience = 'customaudience'
     excluded_custom_audience = 'customaudience-exclude'
     interest_types = ('interest', 'interest-broad')
     interest_exclude = 'interest-exclude'
+    narrow_suffix = '-narrow'
     interest_narrow = 'interest-narrow'
     behavior = 'behavior'
-    behavior_narrow = 'behavior-narrow'
+    detail_kinds = ('life_events', 'industries', 'income', 'family_statuses',
+                    'work_positions', 'work_employers', 'education_majors',
+                    'education_schools')
+    group_keys = {'interest': 'interests', behavior: 'behaviors',
+                  **dict(zip(detail_kinds, detail_kinds))}
     fb_position_names = [
         'feed', 'right_hand_column', 'marketplace', 'video_feeds',
         'story', 'search', 'instream_video', 'facebook_reels',
@@ -263,9 +451,7 @@ class FbApi(object):
         live = self.live_creative(ad_id)
         story = copy.deepcopy(live.get(AdCreative.Field.object_story_spec))
         if live.get(AdCreative.Field.asset_feed_spec) or not story:
-            raise ValueError(
-                "This ad's text is set by its post or per placement on "
-                'Meta. Edit it in Ads Manager.')
+            raise ValueError(COPY_NOT_EDITABLE)
         _place_ad_copy(story, text)
         params = {AdCreative.Field.object_story_spec: story,
                   AdCreative.Field.contextual_multi_ads: {
@@ -279,15 +465,16 @@ class FbApi(object):
         return str(creative_id)
 
     def update_targeting(self, context, changes):
-        """Build the complete requested targeting, including removals."""
+        """Build the complete requested targeting, including removals; a
+        row from before the locations column reads as a blank one."""
         row = dict(context or {}, **changes)
-        missing = TARGETING_UPDATE_COLS - set(row)
+        missing = TARGETING_UPDATE_COLS - {AdSetUpload.locations} - set(row)
         if missing:
             raise ValueError('Rebuild all targeting fields before editing.')
         asu = AdSetUpload
-        tokens = [part.split('::', 1)
-                  for part in str(row.get(asu.target) or '').split('|')
-                  if part.strip()]
+        parts = str(row.get(asu.target) or '').split('|')
+        tokens = [[kind, values.split(',')] for kind, _sep, values in (
+            part.strip().partition('::') for part in parts) if kind]
         genders = [1 if value == 'M' else 2
                    for value in utl.split_list(row.get(asu.genders))]
         targeting = self.set_target(
@@ -295,7 +482,8 @@ class FbApi(object):
             row.get(asu.age_min), row.get(asu.age_max), genders,
             utl.split_list(row.get(asu.device)),
             utl.split_list(row.get(asu.pubs)),
-            utl.split_list(row.get(asu.pos)))
+            utl.split_list(row.get(asu.pos)),
+            locations=row.get(asu.locations))
         targeting.setdefault('excluded_custom_audiences', [])
         targeting.setdefault('custom_audiences', [])
         return targeting
@@ -304,8 +492,8 @@ class FbApi(object):
         """``{platform_field: platform_value}`` for one
         spreadsheet-space edit, mirroring the create path exactly:
         money x100 to integer cents, datetimes day-bounded then
-        tz-suffixed, the adset budget routed to daily/lifetime via the
-        row's ``adset_budget_type``.
+        tz-suffixed, an ad set's or a campaign's budget routed to
+        daily/lifetime via the row's budget type.
 
         :param col: Spreadsheet-space column name.
         :param value: The new value in spreadsheet space.
@@ -318,17 +506,9 @@ class FbApi(object):
             return {'bid_strategy': 'LOWEST_COST_WITHOUT_CAP',
                     'bid_amount': 0}
         if col in MONEY_UPDATE_COLS:
-            cents = money_cents(col, value)
-            if col == AdSetUpload.budget_value:
-                bud_type = str((context or {}).get(
-                    AdSetUpload.budget_type) or '').strip()
-                budget_field = AdSetUpload.budget_type_fields.get(bud_type)
-                if not budget_field:
-                    raise ValueError(
-                        'Unknown adset_budget_type {!r} — cannot route '
-                        'the budget update.'.format(bud_type))
-                return {budget_field: cents}
-            return {field: cents}
+            if col in BUDGET_ROUTES:
+                field = routed_budget_field(col, context)
+            return {field: money_cents(col, value)}
         if col in DATE_UPDATE_COLS:
             return {field: utl.flight_datetime(
                 value, end_of_day=col == AdSetUpload.end_time)}
@@ -424,7 +604,29 @@ class FbApi(object):
                  if tuple([x['name'], x['campaign_id']]) in as_and_cam]
         return asids
 
-    def create_campaign(self, campaign_name, objective, status, spend_cap):
+    @staticmethod
+    def campaign_budget(budget_type, budget):
+        """A new campaign's budget fields: unshared ad set budgets with no
+        ``budget_type``, else the campaign's own budget in cents."""
+        budget_type = utl.cell_text(budget_type)
+        if not budget_type:
+            return {Campaign.Field.is_adset_budget_sharing_enabled: False}
+        field = CampaignUpload.budget_type_fields.get(budget_type)
+        if not field:
+            raise ValueError(
+                f'Campaign Budget Type {budget_type!r} is not daily or '
+                'lifetime (lower case). Correct it on the Campaign tab, or '
+                'clear it to budget each ad set.')
+        if not utl.cell_text(budget):
+            raise ValueError(
+                'This campaign holds the budget but has no amount. Set '
+                'Campaign Budget on the Campaign tab.')
+        return {field: money_cents(CampaignUpload.budget_value, budget)}
+
+    def create_campaign(self, campaign_name, objective, status, spend_cap,
+                        budget_type='', budget=''):
+        """Create the campaign unless one of its name exists; a budget
+        that cannot be sent fails it (:meth:`campaign_budget`)."""
         if not self.cam_dict:
             self.set_id_name_dict(Campaign)
         existing = [x for x in self.cam_dict if x['name'] == campaign_name]
@@ -434,6 +636,11 @@ class FbApi(object):
             return {'status': 'skipped_exists',
                     'platform_id': existing[0].get('id'),
                     'error_code': None, 'error_message': None}
+        try:
+            budget_fields = self.campaign_budget(budget_type, budget)
+        except ValueError as e:
+            return {'status': 'failed', 'platform_id': None,
+                    'error_code': 'missing_budget', 'error_message': str(e)}
         self.campaign = Campaign(parent_id=self.account.get_id_assured())
         self.campaign.update({
             Campaign.Field.name: campaign_name,
@@ -441,7 +648,7 @@ class FbApi(object):
             Campaign.Field.status: status,
             Campaign.Field.spend_cap: int(spend_cap),
             Campaign.Field.special_ad_categories: 'NONE',
-            Campaign.Field.is_adset_budget_sharing_enabled: False,
+            **budget_fields,
         })
         try:
             self.campaign.remote_create()
@@ -455,12 +662,16 @@ class FbApi(object):
 
     @staticmethod
     def geo_target_search(geos, location_types=Targeting.Field.country):
+        """Meta's places matching each of ``geos``, of one location type
+        or of every type in a list."""
+        if isinstance(location_types, str):
+            location_types = [location_types]
         all_geos = []
         for geo in geos:
             params = {
                 'q': geo,
                 'type': 'adgeolocation',
-                'location_types': [location_types],
+                'location_types': list(location_types),
             }
             resp = TargetingSearch.search(params=params)
             all_geos.extend(resp)
@@ -788,29 +999,80 @@ class FbApi(object):
             targeting[Targeting.Field.excluded_geo_locations] = exclude_dict
         return targeting
 
-    @staticmethod
-    def _narrowed(targeting, narrow):
-        """``targeting`` with the ``narrow`` interests and behaviors ANDed
-        on as their own ``flexible_spec`` group after the base ones, so a
-        person must match one of each; a saved audience's own groups are
-        kept."""
-        if not narrow:
+    @classmethod
+    def token_group(cls, token_type):
+        """``(kind, flexible group number)`` of a token type such as
+        ``behavior@3``; ``-narrow`` is the second group."""
+        token_type = str(token_type)
+        if token_type.endswith(cls.narrow_suffix):
+            return token_type.removesuffix(cls.narrow_suffix), 2
+        kind, marker, number = token_type.partition('@')
+        if not marker:
+            return kind, 1
+        if not number.isdigit() or int(number) < 1:
+            raise utl.UploaderTargetingError(
+                f'Unknown targeting group in {token_type!r}. Write the '
+                'group as a number, such as interest@2.')
+        return kind, int(number)
+
+    @classmethod
+    def group_token(cls, kind, number):
+        """The token type for ``kind`` in flexible group ``number``, the
+        inverse of :meth:`token_group`."""
+        if number < 2:
+            return kind
+        if number == 2 and kind == cls.interest_types[0]:
+            return cls.interest_narrow
+        return f'{kind}@{number}'
+
+    @classmethod
+    def canonical_token(cls, token):
+        """One targeting token with its type as :meth:`group_token`
+        spells it, so every spelling of one group compares equal."""
+        kind, sep, values = str(token).partition('::')
+        try:
+            base, number = cls.token_group(kind)
+        except utl.UploaderTargetingError:
+            return token
+        if not sep or base not in cls.group_keys:
+            return token
+        return f'{cls.group_token(base, number)}::{values}'
+
+    @classmethod
+    def _narrowed(cls, targeting, narrowing):
+        """``targeting`` with each ``narrowing`` group ANDed on as its own
+        ``flexible_spec`` group after the first group's detailed kinds."""
+        if not narrowing:
             return targeting
-        base = {key: targeting.pop(key) for key in (
-            Targeting.Field.interests, Targeting.Field.behaviors)
-            if targeting.get(key)}
-        groups = [base, *targeting.get('flexible_spec', []), narrow]
+        base = {key: targeting.pop(key) for key in cls.group_keys.values()
+                if targeting.get(key)}
+        groups = [base, *targeting.get('flexible_spec', []), *narrowing]
         targeting['flexible_spec'] = [group for group in groups if group]
         return targeting
 
+    def _group_rows(self, kind, target):
+        """``(targeting key, rows)`` for one token of a flexible group;
+        kinds other than interests and behaviors go out as the cell's ids."""
+        if kind in self.interest_types:
+            return (Targeting.Field.interests,
+                    self.target_search([kind, target[1]]))
+        if kind == self.behavior:
+            return Targeting.Field.behaviors, self.behavior_search(target[1])
+        if kind in self.detail_kinds:
+            return kind, [{'id': str(value).strip()} for value in target[1]
+                          if str(value).strip()]
+        raise utl.UploaderTargetingError(
+            f'Unknown targeting type {target[0]!r}. '
+            'Review targeting before uploading.')
+
     def set_target(self, geos, targets, age_min, age_max, gender, device,
-                   publisher_platform, facebook_positions):
-        """The ad set's targeting spec; audience tokens apply first and
-        the interest, behavior, narrowing and exclusion tokens extend
-        them."""
+                   publisher_platform, facebook_positions, locations=''):
+        """The ad set's targeting spec: audience tokens first, then the
+        detailed targeting of each flexible group and the exclusions."""
         targeting = {"targeting_automation": {"advantage_audience": 0}}
         if geos and geos != ['']:
             targeting = self.parse_geo_locations(geos, targeting)
+        targeting = merge_locations(targeting, locations)
         if age_min:
             targeting[Targeting.Field.age_min] = age_min
         if age_max:
@@ -833,34 +1095,29 @@ class FbApi(object):
                         else utl.split_list(target[1]))]
             elif 'audience' in target[0]:
                 targeting = self.get_matching_audience(target, targeting)
-        narrow = {}
+        later = {}
         for target in tokens:
-            spec, key = targeting, Targeting.Field.interests
-            if target[0] in self.interest_types:
-                found = self.target_search(target)
-            elif target[0] == self.interest_exclude:
+            if target[0] == self.interest_exclude:
                 spec = targeting.setdefault(Targeting.Field.exclusions, {})
-                found = self.target_search(['interest', target[1]])
-            elif target[0] == self.interest_narrow:
-                spec = narrow
-                found = self.target_search(['interest', target[1]])
-            elif target[0] in (self.behavior, self.behavior_narrow):
-                spec = narrow if target[0] == self.behavior_narrow else spec
-                key = Targeting.Field.behaviors
-                found = self.behavior_search(target[1])
-            else:
-                if 'audience' not in target[0]:
-                    raise utl.UploaderTargetingError(
-                        f'Unknown targeting type {target[0]!r}. '
-                        'Review targeting before uploading.')
+                key, found = Targeting.Field.interests, self.target_search(
+                    ['interest', target[1]])
+            elif 'audience' in target[0]:
                 continue
+            else:
+                kind, number = self.token_group(target[0])
+                spec = (targeting if number == 1
+                        else later.setdefault(number, {}))
+                key, found = self._group_rows(kind, target)
             spec[key] = self._merge_by_id(spec.get(key), found)
-        return self._narrowed(targeting, narrow)
+        return self._narrowed(
+            targeting, [later[number] for number in sorted(later)])
 
     def create_adset(self, adset_name, cids, opt_goal, bud_type, bud_val,
                      bill_evt, bid_amt, status, start_time, end_time, prom_obj,
                      country, target, age_min, age_max, genders, device, pubs,
-                     pos):
+                     pos, locations='', dynamic_creative=''):
+        """Create the ad set in each campaign of ``cids``; a ``campaign``
+        ``bud_type`` sends no budget or bid strategy."""
         if not self.adset_dict:
             self.set_id_name_dict(AdSet, parent_ids=cids)
         outcomes = []
@@ -880,14 +1137,17 @@ class FbApi(object):
                 continue
             try:
                 targeting = self.set_target(country, target, age_min, age_max,
-                                            genders, device, pubs, pos)
-            except utl.UploaderTargetingError as e:
+                                            genders, device, pubs, pos,
+                                            locations=locations)
+            except (utl.UploaderTargetingError, ValueError) as e:
                 logging.warning('{} was not uploaded: {}'.format(
                     adset_name, e))
+                found = isinstance(e, utl.UploaderTargetingError)
                 outcomes.append({
                     'status': 'failed', 'platform_id': None,
                     'parent_platform_id': cid,
-                    'error_code': 'audience_not_found',
+                    'error_code': ('audience_not_found' if found
+                                   else 'invalid_targeting'),
                     'error_message': str(e)})
                 continue
             sd = utl.flight_datetime(start_time)
@@ -901,6 +1161,8 @@ class FbApi(object):
                 AdSet.Field.start_time: sd,
                 AdSet.Field.end_time: ed,
             }
+            if holds_dynamic(dynamic_creative):
+                params[AdSet.Field.is_dynamic_creative] = True
             if bid_amt == '':
                 params['bid_strategy'] = 'LOWEST_COST_WITHOUT_CAP'
             else:
@@ -944,7 +1206,9 @@ class FbApi(object):
                         'promoted_object. Set adset_page_id to '
                         'the Facebook page id if needed.'.format(
                             adset_name))
-            if not bud_val:
+            if bud_type == CAMPAIGN_BUDGET:
+                params.pop('bid_strategy', None)
+            elif not bud_val:
                 msg = 'Budget value missing, did not upload'
                 logging.warning(msg)
                 outcomes.append({
@@ -1035,6 +1299,39 @@ class FbApi(object):
                 'and retry the ad.')
         return image_hash
 
+    def media_file_names(self, image_hashes=(), video_ids=()):
+        """``{image hash or video id: name}`` for media the account holds;
+        a batch Meta refuses is logged and left out, as a name only labels."""
+        names = {}
+        for reader, wanted in ((self._image_names, image_hashes),
+                               (self._video_titles, video_ids)):
+            wanted = list(dict.fromkeys(str(x) for x in wanted if x))
+            for start in range(0, len(wanted), MEDIA_NAME_BATCH):
+                batch = wanted[start:start + MEDIA_NAME_BATCH]
+                try:
+                    names.update(reader(batch))
+                except FacebookRequestError as e:
+                    logging.warning(
+                        'Meta media names not read for %s ids: %s',
+                        len(batch), utl.fb_error_detail(e))
+        return names
+
+    def _image_names(self, hashes):
+        """One call's ``{hash: name}`` from the account's image library."""
+        images = self.account.get_ad_images(
+            fields=[AdImage.Field.hash, AdImage.Field.name],
+            params={'hashes': hashes, 'limit': len(hashes)})
+        rows = [self._live_dict(image) for image in images]
+        return {str(row['hash']): str(row['name']) for row in rows
+                if row.get('hash') and row.get('name')}
+
+    def _video_titles(self, video_ids):
+        """One call's ``{video id: title}``, read by id."""
+        videos = AdVideo.get_by_ids(video_ids, fields=['title'])
+        rows = [self._live_dict(video) for video in videos]
+        return {str(row['id']): str(row['title']) for row in rows
+                if row.get('id') and row.get('title')}
+
     @staticmethod
     def request_error(e):
         continue_running = True
@@ -1051,7 +1348,8 @@ class FbApi(object):
 
     def create_ad(self, ad_name, asids, title, body, desc, cta, durl, url,
                   prom_obj, ig_id, view_tag, ad_status, creative_hash=None,
-                  vid_id=None, url_tags=None, multi_advertiser_ads='OPT_OUT'):
+                  vid_id=None, url_tags=None, multi_advertiser_ads='OPT_OUT',
+                  creative_format=''):
         """Create the ad in each ad set of ``asids``; ``url_tags`` are the
         UTMs Meta appends to the link. Multi-advertiser ads default off;
         pass ``OPT_IN`` to enable them. Existing ads remain unchanged.
@@ -1069,7 +1367,11 @@ class FbApi(object):
                     'parent_platform_id': asid[0],
                     'error_code': None, 'error_message': None})
                 continue
-            if vid_id:
+            if is_dynamic(creative_format):
+                params = self.get_asset_feed_ad_params(
+                    ad_name, asid, title, body, desc, cta, durl, url,
+                    prom_obj, ig_id, creative_hash, view_tag, ad_status)
+            elif vid_id:
                 params = self.get_video_ad_params(ad_name, asid, title, body,
                                                   desc, cta, url, prom_obj,
                                                   ig_id, creative_hash, vid_id,
@@ -1318,6 +1620,25 @@ class FbApi(object):
             params['view_tags'] = [view_tag]
         return params
 
+    def get_asset_feed_ad_params(self, ad_name, asid, title, body, desc, cta,
+                                 durl, url, prom_obj, ig_id, media, view_tag,
+                                 ad_status):
+        """A dynamic creative ad's params, everything it may show in the
+        creative's asset feed (:func:`asset_feed_spec`)."""
+        story = {AdCreativeObjectStorySpec.Field.page_id: str(prom_obj)}
+        story = self.check_add_instagram_threads_ids(story, ig_id)
+        creative = {
+            AdCreative.Field.object_story_spec: story,
+            AdCreative.Field.asset_feed_spec: asset_feed_spec(
+                media, title, body, desc, cta, durl, url)}
+        params = {Ad.Field.name: ad_name,
+                  Ad.Field.status: ad_status,
+                  Ad.Field.adset_id: asid[0],
+                  Ad.Field.creative: creative}
+        if view_tag and str(view_tag) != 'nan':
+            params['view_tags'] = [view_tag]
+        return params
+
 
 class CampaignUpload(object):
     name = 'campaign_name'
@@ -1325,17 +1646,33 @@ class CampaignUpload(object):
     spend_cap = 'campaign_spend_cap'
     status = 'campaign_status'
     special_ad_cateogry = 'special_ad_category'
-    snapshot_cols = [objective, spend_cap, status]
-    live_fields = ('id', 'name', 'objective', 'created_time',
-                   'updated_time')
+    budget_type = 'campaign_budget_type'
+    budget_value = 'campaign_budget_value'
+    budget_type_fields = {'daily': Campaign.Field.daily_budget,
+                          'lifetime': Campaign.Field.lifetime_budget}
+    snapshot_cols = [objective, spend_cap, status, budget_type,
+                     budget_value]
+    live_fields = ('id', 'name', 'objective', 'daily_budget',
+                   'lifetime_budget', 'created_time', 'updated_time')
+
+    @staticmethod
+    def live_budget(fields):
+        """``(budget type, amount in cents)`` a live campaign holds, or
+        ``('', None)`` when its ad sets hold the budgets."""
+        for kind in CampaignUpload.budget_type_fields:
+            amount = fields.get(f'{kind}_budget')
+            if str(amount or '0') != '0':
+                return kind, amount
+        return '', None
 
     @staticmethod
     def settings_from_live(fields):
-        """The live campaign's objective as a level-file cell; the
-        special ad category is not copied as ``create_campaign`` sends
-        NONE."""
+        """The live campaign's objective and budget type as level-file
+        cells; ``create_campaign`` always sends special ad category NONE."""
+        cu = CampaignUpload
         return utl.live_settings(
-            {CampaignUpload.objective: fields.get('objective')})
+            {cu.objective: fields.get('objective'),
+             cu.budget_type: cu.live_budget(fields)[0]})
 
     def __init__(self, config_file=None):
         self.config_file = config_file
@@ -1344,6 +1681,8 @@ class CampaignUpload(object):
         self.cam_objective = None
         self.cam_status = None
         self.cam_spend_cap = None
+        self.cam_budget_type = ''
+        self.cam_budget = ''
         if self.config_file:
             self.load_config(self.config_file)
 
@@ -1375,6 +1714,8 @@ class CampaignUpload(object):
         self.cam_objective = self.config[campaign][self.objective]
         self.cam_spend_cap = self.config[campaign][self.spend_cap]
         self.cam_status = self.config[campaign][self.status]
+        self.cam_budget_type = self.config[campaign].get(self.budget_type, '')
+        self.cam_budget = self.config[campaign].get(self.budget_value, '')
 
     def upload_all_campaigns(self, api):
         total_campaigns = str(len(self.config))
@@ -1390,7 +1731,8 @@ class CampaignUpload(object):
         self.set_campaign(campaign)
         outcome = api.create_campaign(
             campaign, self.cam_objective, self.cam_status,
-            self.cam_spend_cap) or {}
+            self.cam_spend_cap, budget_type=self.cam_budget_type,
+            budget=self.cam_budget) or {}
         return {
             'source_name': campaign,
             'object_level': 'Campaign',
@@ -1410,6 +1752,7 @@ class AdSetUpload(object):
     cam_name = 'campaign_name'
     target = 'adset_target'
     country = 'adset_country'
+    locations = 'adset_locations'
     age_min = 'age_min'
     age_max = 'age_max'
     genders = 'genders'
@@ -1427,9 +1770,11 @@ class AdSetUpload(object):
     status = 'adset_status'
     bill_evt = 'adset_billing_event'
     prom_page = 'adset_page_id'
+    dynamic_creative = 'adset_dynamic_creative'
     snapshot_cols = [budget_type, budget_value, goal, bid, start_time,
-                     end_time, status, bill_evt, target, country, age_min,
-                     age_max, genders, device, pubs, pos]
+                     end_time, status, bill_evt, target, country, locations,
+                     age_min, age_max, genders, device, pubs, pos,
+                     dynamic_creative]
     live_fields = ('id', 'name', 'campaign_id', 'optimization_goal',
                    'billing_event', 'promoted_object', 'targeting',
                    'frequency_control_specs', 'daily_budget',
@@ -1439,29 +1784,42 @@ class AdSetUpload(object):
     @staticmethod
     def live_target_tokens(targeting):
         """The ``type::id,id|…`` cell ``load_config`` reads, from a live
-        ad set's audiences, interests, behaviors, narrowing groups and
-        exclusions."""
-        spec, *narrowing = targeting.get('flexible_spec') or [{}]
-        groups = (
+        ad set's audiences, numbered flexible groups and exclusions."""
+        first, *later = targeting.get('flexible_spec') or [{}]
+        sections = [
             (FbApi.custom_audience, targeting.get('custom_audiences')),
             (FbApi.excluded_custom_audience,
-             targeting.get('excluded_custom_audiences')),
-            (FbApi.interest_types[0], [*(targeting.get('interests') or []),
-                                       *(spec.get('interests') or [])]),
-            (FbApi.behavior, [*(targeting.get('behaviors') or []),
-                              *(spec.get('behaviors') or [])]),
-            (FbApi.interest_narrow, [row for extra in narrowing
-                                     for row in extra.get('interests') or []]),
-            (FbApi.behavior_narrow, [row for extra in narrowing
-                                     for row in extra.get('behaviors') or []]),
-            (FbApi.interest_exclude,
-             (targeting.get('exclusions') or {}).get('interests')))
+             targeting.get('excluded_custom_audiences'))]
+        sections += [(kind, [*(targeting.get(key) or []),
+                             *(first.get(key) or [])])
+                     for kind, key in FbApi.group_keys.items()]
+        for number, group in enumerate(later, 2):
+            sections += [(FbApi.group_token(kind, number), group.get(key))
+                         for kind, key in FbApi.group_keys.items()]
+        sections.append((FbApi.interest_exclude,
+                         (targeting.get('exclusions') or {}).get('interests')))
         tokens = []
-        for kind, items in groups:
+        for kind, items in sections:
             ids = [str(item['id']) for item in items or [] if item.get('id')]
             if ids:
                 tokens.append(f"{kind}::{','.join(ids)}")
         return utl.join_list(tokens)
+
+    @staticmethod
+    def live_countries(targeting):
+        """The country cell for a live ad set's targeting, each excluded
+        country as ``exclude<code>``."""
+        included = (targeting.get('geo_locations') or {}).get('countries')
+        excluded = (targeting.get('excluded_geo_locations') or {}).get(
+            'countries')
+        return utl.join_list([*(included or []), *(
+            f'exclude{code}' for code in excluded or [])])
+
+    @staticmethod
+    def live_locations(targeting):
+        """The locations cell for a live ad set's targeting."""
+        return locations_cell(targeting.get('geo_locations'),
+                              targeting.get('excluded_geo_locations'))
 
     @staticmethod
     def live_goal(fields):
@@ -1485,10 +1843,10 @@ class AdSetUpload(object):
                    if g in asu.live_genders]
         budgets = [kind for kind in ('daily', 'lifetime')
                    if str(fields.get(f'{kind}_budget') or '0') != '0']
-        geo = targeting.get('geo_locations') or {}
         return utl.live_settings({
             asu.target: asu.live_target_tokens(targeting),
-            asu.country: utl.join_list(geo.get('countries')),
+            asu.country: asu.live_countries(targeting),
+            asu.locations: asu.live_locations(targeting),
             asu.age_min: targeting.get('age_min'),
             asu.age_max: targeting.get('age_max'),
             asu.genders: genders[0] if len(genders) == 1 else '',
@@ -1510,6 +1868,7 @@ class AdSetUpload(object):
         self.as_cam_name = None
         self.as_target = None
         self.as_country = None
+        self.as_locations = ''
         self.as_age_min = None
         self.as_age_max = None
         self.as_genders = None
@@ -1525,6 +1884,7 @@ class AdSetUpload(object):
         self.as_status = None
         self.as_bill_evt = None
         self.as_prom_page = None
+        self.as_dynamic_creative = ''
         if self.config_file:
             self.load_config(self.config_file)
 
@@ -1532,6 +1892,10 @@ class AdSetUpload(object):
         config_file = os.path.join(config_path, config_file)
         df = pd.read_excel(config_file)
         df = df.dropna(subset=[self.name])
+        for col in (self.locations, self.dynamic_creative):
+            df[col] = df.get(col, '')
+        df[self.dynamic_creative] = df[self.dynamic_creative].map(
+            dynamic_adset_cell)
         raw = df.copy()
         raw[self.key] = raw[self.cam_name] + raw[self.name]
         self.raw_rows = {
@@ -1578,6 +1942,7 @@ class AdSetUpload(object):
         self.as_cam_name = self.config[adset][self.cam_name]
         self.as_target = self.config[adset][self.target]
         self.as_country = self.config[adset][self.country]
+        self.as_locations = self.config[adset][self.locations]
         self.as_age_min = self.config[adset][self.age_min]
         self.as_age_max = self.config[adset][self.age_max]
         self.as_genders = self.config[adset][self.genders]
@@ -1593,6 +1958,7 @@ class AdSetUpload(object):
         self.as_status = self.config[adset][self.status]
         self.as_bill_evt = self.config[adset][self.bill_evt]
         self.as_prom_page = self.config[adset][self.prom_page]
+        self.as_dynamic_creative = self.config[adset][self.dynamic_creative]
 
     def upload_all_adsets(self, api):
         total_adsets = str(len(self.config))
@@ -1630,7 +1996,9 @@ class AdSetUpload(object):
             self.as_status, self.as_start_time, self.as_end_time,
             self.as_prom_page, self.as_country, self.as_target,
             self.as_age_min, self.as_age_max, self.as_genders,
-            self.as_device, self.as_pubs, self.as_pos) or []
+            self.as_device, self.as_pubs, self.as_pos,
+            locations=self.as_locations,
+            dynamic_creative=self.as_dynamic_creative) or []
         return [{
             'source_name': self.as_name,
             'object_level': 'Adset',
@@ -1662,8 +2030,9 @@ class AdUpload(object):
     url_tags = 'url_tags'
     status = 'ad_status'
     multi_advertiser_ads = 'multi_advertiser_ads'
+    creative_format = 'creative_format'
     snapshot_cols = [status, title, body, desc, cta, link, d_link, url_tags,
-                     multi_advertiser_ads]
+                     multi_advertiser_ads, creative_format]
     live_fields = ('id', 'name', 'adset_id',
                    'creative{object_story_spec,instagram_actor_id,url_tags}',
                    'created_time', 'updated_time')
@@ -1715,6 +2084,8 @@ class AdUpload(object):
         self.ad_url_tags = None
         self.ad_status = None
         self.ad_multi_advertiser_ads = 'OPT_OUT'
+        self.ad_format = ''
+        self.video_ids = set()
         self.config = None
         if self.config_file:
             self.load_config(self.config_file)
@@ -1776,6 +2147,7 @@ class AdUpload(object):
         self.ad_url_tags = self.config[ad].get(self.url_tags, '')
         self.ad_multi_advertiser_ads = self.config[ad].get(
             self.multi_advertiser_ads, 'OPT_OUT')
+        self.ad_format = self.config[ad].get(self.creative_format, '')
         self.ad_status = self.config[ad][self.status]
 
     def upload_all_creatives(self, api, creative_class):
@@ -1790,15 +2162,19 @@ class AdUpload(object):
         self.add_thumbnail_images(api, videos, table=creative_class.table)
 
     def add_thumbnail_images(self, api, videos, table=None):
-        """Fill absent video covers once per asset, isolating failed rows."""
+        """Fill absent video covers once per asset, isolating failed
+        rows; dynamic creative ads keep their videos without covers."""
         table = table or {}
         video_ids = {table.get(f'creative/{name}') for name in videos
                      if name.rsplit('.', 1)[-1].lower() in utl.video_types}
         video_ids.discard(None)
+        self.video_ids = video_ids
         thumbnails = {}
         errors = {}
         self.thumbnail_errors = {}
         for key, row in self.config.items():
+            if is_dynamic(row.get(self.creative_format)):
+                continue
             for creative in row[self.filename]:
                 if len(creative) != 1 or creative[0] not in video_ids:
                     continue
@@ -1892,7 +2268,18 @@ class AdUpload(object):
                 item for creative in self.ad_filename for item in creative):
             return self._ad_skip_result(utl.NO_CREATIVE)
         outcomes = []
-        if len(self.ad_filename) == 1 and len(self.ad_filename[0]) == 1:
+        dynamic = is_dynamic(self.ad_format)
+        if dynamic or len(self.ad_filename) > 1:
+            outcomes = api.create_ad(
+                self.ad_name, asids, self.ad_title, self.ad_body,
+                self.ad_desc, self.ad_cta, self.ad_d_link,
+                self.ad_link, self.ad_prom_page, self.ad_ig_id,
+                self.ad_view_tag, self.ad_status,
+                self.asset_feed_media() if dynamic else self.ad_filename,
+                url_tags=self.ad_url_tags,
+                multi_advertiser_ads=self.ad_multi_advertiser_ads,
+                creative_format=DYNAMIC_FORMAT if dynamic else '')
+        elif len(self.ad_filename) == 1 and len(self.ad_filename[0]) == 1:
             outcomes = api.create_ad(
                 self.ad_name, asids, self.ad_title[0],
                 self.ad_body, self.ad_desc[0], self.ad_cta,
@@ -1909,15 +2296,19 @@ class AdUpload(object):
                 self.ad_filename[0][1],
                 vid_id=self.ad_filename[0][0], url_tags=self.ad_url_tags,
                 multi_advertiser_ads=self.ad_multi_advertiser_ads)
-        elif len(self.ad_filename) > 1:
-            outcomes = api.create_ad(
-                self.ad_name, asids, self.ad_title, self.ad_body,
-                self.ad_desc, self.ad_cta, self.ad_d_link,
-                self.ad_link, self.ad_prom_page, self.ad_ig_id,
-                self.ad_view_tag, self.ad_status,
-                self.ad_filename, url_tags=self.ad_url_tags,
-                multi_advertiser_ads=self.ad_multi_advertiser_ads)
         return self._ad_results(outcomes or [])
+
+    def asset_feed_media(self):
+        """The current dynamic creative ad's media as Meta's asset feed
+        lists them: images by hash, videos by id with any cover hash."""
+        media = {'images': [], 'videos': []}
+        for card in self.ad_filename:
+            if len(card) == 1 and card[0] not in self.video_ids:
+                media['images'].append({'hash': card[0]})
+            else:
+                media['videos'].append({'video_id': card[0], **(
+                    {'thumbnail_hash': card[1]} if len(card) > 1 else {})})
+        return media
 
     def _ad_results(self, outcomes):
         return [{
@@ -1953,6 +2344,7 @@ UPDATE_COLUMN_FIELDS = {
         CampaignUpload.name: Campaign.Field.name,
         CampaignUpload.spend_cap: Campaign.Field.spend_cap,
         CampaignUpload.status: Campaign.Field.status,
+        CampaignUpload.budget_value: None,
     },
     'Adset': {
         AdSetUpload.name: AdSet.Field.name,
@@ -1963,9 +2355,9 @@ UPDATE_COLUMN_FIELDS = {
         AdSetUpload.status: AdSet.Field.status,
         AdSetUpload.goal: AdSet.Field.frequency_control_specs,
         **{col: AdSet.Field.targeting for col in (
-            AdSetUpload.target, AdSetUpload.country, AdSetUpload.age_min,
-            AdSetUpload.age_max, AdSetUpload.genders, AdSetUpload.device,
-            AdSetUpload.pubs, AdSetUpload.pos)},
+            AdSetUpload.target, AdSetUpload.country, AdSetUpload.locations,
+            AdSetUpload.age_min, AdSetUpload.age_max, AdSetUpload.genders,
+            AdSetUpload.device, AdSetUpload.pubs, AdSetUpload.pos)},
     },
     'Ad': {
         AdUpload.name: Ad.Field.name,
@@ -1977,6 +2369,8 @@ UPDATE_COLUMN_FIELDS = {
 
 AD_COPY_UPDATE_COLS = frozenset((AdUpload.body, AdUpload.title,
                                  AdUpload.desc))
+DYNAMIC_LIMITS = {AdUpload.filename: 10, AdUpload.title: 5, AdUpload.body: 5,
+                  AdUpload.desc: 5}
 
 AD_COPY_KEYS = {
     AdCreativeObjectStorySpec.Field.link_data: {
@@ -2021,17 +2415,36 @@ def _place_ad_copy(story, text):
             part.pop(AdCreativeLinkData.Field.picture, None)
 
 TARGETING_UPDATE_COLS = frozenset((
-    AdSetUpload.target, AdSetUpload.country, AdSetUpload.age_min,
-    AdSetUpload.age_max, AdSetUpload.genders, AdSetUpload.device,
-    AdSetUpload.pubs, AdSetUpload.pos))
+    AdSetUpload.target, AdSetUpload.country, AdSetUpload.locations,
+    AdSetUpload.age_min, AdSetUpload.age_max, AdSetUpload.genders,
+    AdSetUpload.device, AdSetUpload.pubs, AdSetUpload.pos))
 CLEARABLE_UPDATE_COLS = TARGETING_UPDATE_COLS | {AdSetUpload.bid}
 
 LIVE_UPLOADS = {'Campaign': CampaignUpload, 'Adset': AdSetUpload,
                 'Ad': AdUpload}
 
 # Columns holding dollars in spreadsheet space — pushed as x100 cents.
-MONEY_UPDATE_COLS = (CampaignUpload.spend_cap, AdSetUpload.budget_value,
-                     AdSetUpload.bid)
+MONEY_UPDATE_COLS = (CampaignUpload.spend_cap, CampaignUpload.budget_value,
+                     AdSetUpload.budget_value, AdSetUpload.bid)
+BUDGET_ROUTES = {
+    CampaignUpload.budget_value: (CampaignUpload.budget_type,
+                                  CampaignUpload.budget_type_fields),
+    AdSetUpload.budget_value: (AdSetUpload.budget_type,
+                               AdSetUpload.budget_type_fields)}
+
+
+def routed_budget_field(col, context):
+    """The platform field a budget edit goes to, by the row's budget
+    type in ``context``."""
+    type_col, fields = BUDGET_ROUTES[col]
+    bud_type = str((context or {}).get(type_col) or '').strip()
+    if col == AdSetUpload.budget_value and bud_type == CAMPAIGN_BUDGET:
+        raise ValueError(CAMPAIGN_HOLDS_BUDGET)
+    if bud_type not in fields:
+        raise ValueError(
+            f'Unknown {type_col} {bud_type!r} — cannot route the budget '
+            'update.')
+    return fields[bud_type]
 
 
 def money_cents(col, value):
@@ -2067,6 +2480,8 @@ class Creative(object):
     existing ``creative_hashes.csv`` files stay valid, while AW / DCM /
     Reddit use the shared base.
     """
+
+    key_path = 'creative/'
 
     def __init__(self, creative_file=None, creative_path='creative/'):
         self.creative_path = creative_path
@@ -2124,6 +2539,19 @@ class Creative(object):
     def upload_creative(self, api, creative_filename, creative_class):
         creative_hash = api.upload_creative(creative_class, creative_filename)
         self.table[creative_filename] = creative_hash
+
+    def hold(self, pairs):
+        """Record ``(file name, image hash or video id)`` pairs for media
+        the ad account already holds and save the store."""
+        for name, asset in pairs:
+            self.table[f'{self.key_path}{name}'] = str(asset)
+        self.write_df_to_csv()
+
+    def release(self, names):
+        """Forget the ids kept for ``names`` and save the store."""
+        for name in names:
+            self.table.pop(f'{self.key_path}{name}', None)
+        self.write_df_to_csv()
 
     @staticmethod
     def dict_to_df(dictionary, first_col, second_col):
