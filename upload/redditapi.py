@@ -447,15 +447,18 @@ class RedditApi(object):
     def ensure_account_id(self):
         """The ad-account id for the API path, resolved against the
         accounts the token can actually reach. Accepts the configured
-        ``ad_account_id`` (with or without the ``a2_`` prefix) or the
+        ``ad_account_id`` (with or without the ``a2_`` prefix, read by id
+        before any business list is searched) or the
         ``username`` (matched leniently to the account name), and always
         returns the canonical id Reddit expects. Fails early with the real
         account list instead of letting every call 404 as 'Account not
         found'. Resolved once per run."""
         if self._account_ready:
             return self.ad_account_id
-        accounts = self.list_ad_accounts()
-        resolved = (self._match_account(accounts, self.ad_account_id)
+        resolved = self.read_account_id(self.ad_account_id)
+        accounts = [] if resolved else self.list_ad_accounts()
+        resolved = (resolved
+                    or self._match_account(accounts, self.ad_account_id)
                     or self._match_account(accounts, self.username))
         if not resolved:
             raise utl.UploaderAuthError(self._account_error(accounts))
@@ -497,15 +500,31 @@ class RedditApi(object):
         url = '{}/me/businesses'.format(base_url)
         return [row['id'] for row in self._paginate(url) if row.get('id')]
 
+    def read_account_id(self, value):
+        """Canonical id of ad account ``value`` read by id, the only way
+        to reach one shared in from another business, which no business
+        lists; '' when it is blank, unreadable or there are no keys."""
+        bare = self._bare_id(value)
+        if not (bare and self.client_id and self.refresh_token):
+            return ''
+        resp = self._get('{}/ad_accounts/a2_{}'.format(base_url, bare))
+        if resp.status_code != 200:
+            return ''
+        return str((utl.response_body(resp).get('data') or {}).get('id')
+                   or '')
+
     def list_ad_accounts(self):
-        """``[{'id','name'}]`` for every ad account the token can reach
-        across its businesses — the set valid for the API path."""
+        """``[{'id','name'}]`` for every ad account the token's businesses
+        own, across pages; a business that refuses its list is skipped."""
         accounts = []
         for business_id in self._list_business_ids():
             url = '{}/businesses/{}/ad_accounts'.format(base_url, business_id)
             try:
-                rows = (self._get(url).json() or {}).get('data') or []
-            except ValueError:
+                rows = list(self._paginate(
+                    url, {'page.size': LIST_PAGE_SIZE}))
+            except utl.UploaderAuthError as e:
+                logging.warning('Reddit business %s not listed: %s',
+                                business_id, e)
                 continue
             accounts += [{'id': row['id'], 'name': row.get('name', '')}
                          for row in rows if row.get('id')]
