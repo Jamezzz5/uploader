@@ -202,6 +202,13 @@ def _to_dcm_date(col, value):
     return day
 
 
+def testing_start(cell):
+    """The ``testingStartDate`` a cell asks for, '' when blank."""
+    if not str(cell or '').strip():
+        return ''
+    return _to_dcm_date('testingStartDate', cell)
+
+
 def rate_nanos(rate):
     """A rate in currency units as CM360's ``rateOrCostNanos`` string,
     worked on the digits since a float would round the nanos."""
@@ -1139,10 +1146,11 @@ class PlacementUpload(object):
     endDate = 'endDate'
     pricingType = 'pricingType'
     pricingPeriods = 'pricingPeriods'
+    testingStartDate = 'testingStartDate'
     width = 'width'
     height = 'height'
     snapshot_cols = [site, startDate, endDate, pricingType, compatibility,
-                     pricingPeriods]
+                     pricingPeriods, testingStartDate]
 
     @staticmethod
     def settings_from_live(fields):
@@ -1219,12 +1227,13 @@ class PlacementUpload(object):
         return results
 
     def upload_row(self, api, placement_id):
-        """One row's result, its pricing periods checked before building
-        the placement makes any missing site."""
+        """One row's result, its cells checked before building the
+        placement makes any missing site."""
         row = self.config[placement_id]
         try:
             placed_periods(row.get(self.pricingPeriods),
                            row.get(self.startDate), row.get(self.endDate))
+            testing_start(row.get(self.testingStartDate))
         except ValueError as exc:
             return utl.fail_result(
                 utl.new_result('Adset', row.get(self.name), 'DCM'), exc)
@@ -1314,8 +1323,9 @@ class PlacementUpload(object):
 class Placement(object):
     __slots__ = ['name', 'campaignId', 'compatibility', 'siteId', 'size',
                  'width', 'height', 'paymentSource', 'tagFormats', 'startDate',
-                 'endDate', 'pricingType', 'pricingPeriods', 'upload_dict',
-                 'api', 'upload', 'site', 'campaign']
+                 'endDate', 'pricingType', 'pricingPeriods',
+                 'testingStartDate', 'upload_dict', 'api', 'upload', 'site',
+                 'campaign']
 
     def __init__(self, cam_dict, api=None, upload=True):
         # Default every slot — a column missing from the upload file
@@ -1363,7 +1373,8 @@ class Placement(object):
 
     def pricing_schedule(self):
         """The placement's ``pricingSchedule``: its dates, pricing type
-        (CPM when blank) and any periods; never ``flighted``."""
+        (CPM when blank), any periods and a testing start date when the
+        row names one; never ``flighted``."""
         schedule = {
             'startDate': f'{self.startDate}', 'endDate': f'{self.endDate}',
             'pricingType': (str(self.pricingType or '').strip()
@@ -1371,6 +1382,8 @@ class Placement(object):
         if periods := placed_periods(self.pricingPeriods, self.startDate,
                                      self.endDate):
             schedule['pricingPeriods'] = periods
+        if testing := testing_start(self.testingStartDate):
+            schedule['testingStartDate'] = testing
         return schedule
 
     def get_site_id(self, api):
@@ -1920,6 +1933,7 @@ UPDATE_COLUMN_FIELDS = {
         PlacementUpload.startDate: 'startDate',
         PlacementUpload.endDate: 'endDate',
         PlacementUpload.pricingPeriods: 'pricingPeriods',
+        PlacementUpload.testingStartDate: 'testingStartDate',
     },
     'Ad': {
         AdUpload.name: 'name', AdUpload.startTime: 'startTime',
@@ -1932,4 +1946,5 @@ LIVE_UPLOADS = {'Campaign': CampaignUpload, 'Adset': PlacementUpload,
 
 DATE_UPDATE_COLS = frozenset((
     CampaignUpload.sd, CampaignUpload.ed,
-    PlacementUpload.startDate, PlacementUpload.endDate))
+    PlacementUpload.startDate, PlacementUpload.endDate,
+    PlacementUpload.testingStartDate))

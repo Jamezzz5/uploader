@@ -80,11 +80,42 @@ FEED_FORMATS = {(True, False): 'SINGLE_IMAGE', (False, True): 'SINGLE_VIDEO',
 COPY_NOT_EDITABLE = (
     "This ad's text is set by its post, as dynamic creative options or "
     'per placement on Meta. Edit it in Ads Manager.')
+AUTOMATIC_FORMAT = FEED_FORMATS[(True, True)]
+PLACEMENT_FORMAT = 'PLACEMENT'
+PLACEMENT_AUTOMATIC = 'PLACEMENT_AUTOMATIC'
+PLACEMENT_DEFAULT = 'default'
+PLACEMENT_LABELS = {'images': 'image_label', 'videos': 'video_label',
+                    'bodies': 'body_label', 'titles': 'title_label',
+                    'link_urls': 'link_url_label'}
+PLACEMENT_CELL_FORMAT = (
+    'Write where each file shows as platform::position,position with ; '
+    'between platforms and | between files, in the files\' order, for '
+    'example facebook::story;instagram::story,reels|default.')
+PLACEMENT_COUNT = (
+    'A By placement ad needs two or more files and one placements entry '
+    f'for each: this ad has {{files}} and {{placements}}. '
+    f'{PLACEMENT_CELL_FORMAT}')
+PLACEMENT_TEXTS = (
+    'A By placement ad takes one {column} for every placement or one for '
+    'each file: this ad has {found} for {files} files.')
+LOCATION_TYPES = 'location_types'
 
 
 def is_dynamic(value):
     """Whether a creative format cell says dynamic creative."""
     return utl.cell_text(value).upper() == DYNAMIC_FORMAT
+
+
+def is_by_placement(value):
+    """Whether a creative format cell says each file has its placements."""
+    return utl.cell_text(value).upper() in (PLACEMENT_FORMAT,
+                                            PLACEMENT_AUTOMATIC)
+
+
+def builds_feed(value):
+    """Whether a creative format cell's ad goes out as an asset feed,
+    its media in the feed rather than the story."""
+    return is_dynamic(value) or is_by_placement(value)
 
 
 def holds_dynamic(value):
@@ -135,6 +166,118 @@ def asset_feed_spec(media, titles, body, descriptions, actions, display_url,
     ad_format = FEED_FORMATS.get((bool(images), bool(videos)))
     if ad_format:
         spec['ad_formats'] = [ad_format]
+    return spec
+
+
+def parse_placements(cell):
+    """One ``customization_spec`` per file from a By placement ad's
+    ``platform::position,position;platform|default`` cell, ``{}`` for
+    ``default``."""
+    specs = []
+    for entry in utl.cell_text(cell).split('|'):
+        spec = {}
+        if entry.strip().lower() != PLACEMENT_DEFAULT:
+            for part in entry.split(';'):
+                platform, _sep, positions = part.partition('::')
+                platform = platform.strip()
+                if not platform:
+                    raise ValueError(
+                        f'Placements entry {entry!r} names no platform. '
+                        f'{PLACEMENT_CELL_FORMAT}')
+                spec.setdefault('publisher_platforms', []).append(platform)
+                positions = [name.strip() for name in positions.split(',')
+                             if name.strip()]
+                if positions:
+                    spec[f'{platform}_positions'] = positions
+        specs.append(spec)
+    return specs
+
+
+def placements_cell(specs):
+    """The inverse of :func:`parse_placements`, for an ad's live rules."""
+    entries = []
+    for spec in specs:
+        parts = [
+            '::'.join(filter(None, [platform, ','.join(
+                spec.get(f'{platform}_positions') or [])]))
+            for platform in spec.get('publisher_platforms') or []]
+        entries.append(';'.join(parts) or PLACEMENT_DEFAULT)
+    return '|'.join(entries)
+
+
+def _label_asset(feed, rules, number, kind, asset):
+    """File ``asset`` under the feed's ``kind`` once, labelled for rule
+    ``number``, and have the rule name that label."""
+    name = f'placement_{kind}_{number}'
+    held = next((have for have in feed.setdefault(kind, []) if asset == {
+        key: value for key, value in have.items() if key != 'adlabels'}),
+        None)
+    if held is None:
+        held = dict(asset, adlabels=[])
+        feed[kind].append(held)
+    held['adlabels'].append({'name': name})
+    rules[number][PLACEMENT_LABELS[kind]] = {'name': name}
+
+
+def _per_file(values, count, column):
+    """``values`` as one per file: a lone value serves them all."""
+    values = [str(value).strip() for value in values]
+    if len(values) == 1:
+        return values * count
+    if len(values) != count:
+        raise ValueError(PLACEMENT_TEXTS.format(
+            column=column, found=len(values), files=count))
+    return values
+
+
+def _placement_asset(kind, value, display):
+    """One text or link as the feed lists it, a link with the ad's
+    display link."""
+    if kind == 'link_urls':
+        return {'website_url': value, **display}
+    return {'text': value}
+
+
+def placement_feed_spec(cards, titles, body, descriptions, actions,
+                        display_url, links, placements, automatic=False):
+    """A By placement ad's ``asset_feed_spec``, ``cards`` its files as
+    ``(images or videos, asset)`` in the order of the ``placements``
+    entries. A text or link shared by every placement goes out unlabelled.
+
+    :raises ValueError: When the files, placements and texts do not pair
+        up.
+    """
+    specs = parse_placements(placements)
+    if len(specs) < 2 or len(specs) != len(cards):
+        raise ValueError(PLACEMENT_COUNT.format(
+            files=len(cards), placements=len(specs)))
+    rules = [{'customization_spec': spec} for spec in specs]
+    feed = {}
+    for number, (kind, asset) in enumerate(cards):
+        _label_asset(feed, rules, number, kind, asset)
+    shown = utl.cell_text(display_url)
+    display = {'display_url': shown} if shown else {}
+    per_file = {
+        'bodies': _per_file(utl.cell_text(body).split(BODY_SEPARATOR),
+                            len(rules), AdUpload.body),
+        'titles': _per_file(titles, len(rules), AdUpload.title),
+        'link_urls': _per_file(links, len(rules), AdUpload.link)}
+    for kind, values in per_file.items():
+        if len(set(values)) == 1:
+            feed[kind] = [_placement_asset(kind, value, display)
+                          for value in values[:1] if value]
+            continue
+        for number, value in enumerate(values):
+            if value:
+                _label_asset(feed, rules, number, kind,
+                             _placement_asset(kind, value, display))
+    feed.update(descriptions=_feed_texts(descriptions),
+                call_to_action_types=utl.split_list(actions))
+    spec = {key: value for key, value in feed.items() if value}
+    kinds = (bool(feed.get('images')), bool(feed.get('videos')))
+    spec.update(
+        ad_formats=[AUTOMATIC_FORMAT if automatic else FEED_FORMATS[kinds]],
+        asset_customization_rules=rules, optimization_type=PLACEMENT_FORMAT)
     return spec
 
 
@@ -237,6 +380,16 @@ def merge_locations(targeting, cell):
         for key, entries in geo.items():
             targeting.setdefault(field, {}).setdefault(key, []).extend(
                 entries)
+    return targeting
+
+
+def merge_location_types(targeting, cell):
+    """``targeting`` reaching the people the location types cell names
+    (``home|recent``); a blank cell sends none, leaving Meta's default."""
+    kinds = utl.pipe_list(cell)
+    if kinds:
+        targeting.setdefault(Targeting.Field.geo_locations, {})[
+            LOCATION_TYPES] = kinds
     return targeting
 
 
@@ -483,7 +636,8 @@ class FbApi(object):
             utl.split_list(row.get(asu.device)),
             utl.split_list(row.get(asu.pubs)),
             utl.split_list(row.get(asu.pos)),
-            locations=row.get(asu.locations))
+            locations=row.get(asu.locations),
+            location_types=row.get(asu.location_types))
         targeting.setdefault('excluded_custom_audiences', [])
         targeting.setdefault('custom_audiences', [])
         return targeting
@@ -1066,13 +1220,15 @@ class FbApi(object):
             'Review targeting before uploading.')
 
     def set_target(self, geos, targets, age_min, age_max, gender, device,
-                   publisher_platform, facebook_positions, locations=''):
+                   publisher_platform, facebook_positions, locations='',
+                   location_types=''):
         """The ad set's targeting spec: audience tokens first, then the
         detailed targeting of each flexible group and the exclusions."""
         targeting = {"targeting_automation": {"advantage_audience": 0}}
         if geos and geos != ['']:
             targeting = self.parse_geo_locations(geos, targeting)
         targeting = merge_locations(targeting, locations)
+        targeting = merge_location_types(targeting, location_types)
         if age_min:
             targeting[Targeting.Field.age_min] = age_min
         if age_max:
@@ -1115,7 +1271,8 @@ class FbApi(object):
     def create_adset(self, adset_name, cids, opt_goal, bud_type, bud_val,
                      bill_evt, bid_amt, status, start_time, end_time, prom_obj,
                      country, target, age_min, age_max, genders, device, pubs,
-                     pos, locations='', dynamic_creative=''):
+                     pos, locations='', dynamic_creative='',
+                     location_types=''):
         """Create the ad set in each campaign of ``cids``; a ``campaign``
         ``bud_type`` sends no budget or bid strategy."""
         if not self.adset_dict:
@@ -1138,7 +1295,8 @@ class FbApi(object):
             try:
                 targeting = self.set_target(country, target, age_min, age_max,
                                             genders, device, pubs, pos,
-                                            locations=locations)
+                                            locations=locations,
+                                            location_types=location_types)
             except (utl.UploaderTargetingError, ValueError) as e:
                 logging.warning('{} was not uploaded: {}'.format(
                     adset_name, e))
@@ -1349,11 +1507,10 @@ class FbApi(object):
     def create_ad(self, ad_name, asids, title, body, desc, cta, durl, url,
                   prom_obj, ig_id, view_tag, ad_status, creative_hash=None,
                   vid_id=None, url_tags=None, multi_advertiser_ads='OPT_OUT',
-                  creative_format=''):
-        """Create the ad in each ad set of ``asids``; ``url_tags`` are the
-        UTMs Meta appends to the link. Multi-advertiser ads default off;
-        pass ``OPT_IN`` to enable them. Existing ads remain unchanged.
-        """
+                  creative_format='', placements=''):
+        """Create the ad in each ad set of ``asids``, leaving existing ads
+        unchanged; ``url_tags`` are the UTMs Meta appends to the link.
+        Multi-advertiser ads default off; pass ``OPT_IN`` to enable them."""
         enrollment = _multi_advertiser_status(multi_advertiser_ads)
         outcomes = []
         for asid in asids:
@@ -1367,10 +1524,20 @@ class FbApi(object):
                     'parent_platform_id': asid[0],
                     'error_code': None, 'error_message': None})
                 continue
-            if is_dynamic(creative_format):
-                params = self.get_asset_feed_ad_params(
-                    ad_name, asid, title, body, desc, cta, durl, url,
-                    prom_obj, ig_id, creative_hash, view_tag, ad_status)
+            if builds_feed(creative_format):
+                try:
+                    params = self.get_asset_feed_ad_params(
+                        ad_name, asid, title, body, desc, cta, durl, url,
+                        prom_obj, ig_id, creative_hash, view_tag, ad_status,
+                        creative_format=creative_format,
+                        placements=placements)
+                except ValueError as e:
+                    outcomes.append({
+                        'status': 'failed', 'platform_id': None,
+                        'parent_platform_id': asid[0],
+                        'error_code': 'invalid_placements',
+                        'error_message': str(e)})
+                    continue
             elif vid_id:
                 params = self.get_video_ad_params(ad_name, asid, title, body,
                                                   desc, cta, url, prom_obj,
@@ -1622,15 +1789,22 @@ class FbApi(object):
 
     def get_asset_feed_ad_params(self, ad_name, asid, title, body, desc, cta,
                                  durl, url, prom_obj, ig_id, media, view_tag,
-                                 ad_status):
-        """A dynamic creative ad's params, everything it may show in the
-        creative's asset feed (:func:`asset_feed_spec`)."""
+                                 ad_status, creative_format=DYNAMIC_FORMAT,
+                                 placements=''):
+        """An asset-feed ad's params, dynamic creative or By placement; the
+        latter takes :meth:`AdUpload.feed_cards` as ``media``."""
         story = {AdCreativeObjectStorySpec.Field.page_id: str(prom_obj)}
         story = self.check_add_instagram_threads_ids(story, ig_id)
+        if is_by_placement(creative_format):
+            automatic = (utl.cell_text(creative_format).upper()
+                         == PLACEMENT_AUTOMATIC)
+            feed = placement_feed_spec(media, title, body, desc, cta, durl,
+                                       url, placements, automatic=automatic)
+        else:
+            feed = asset_feed_spec(media, title, body, desc, cta, durl, url)
         creative = {
             AdCreative.Field.object_story_spec: story,
-            AdCreative.Field.asset_feed_spec: asset_feed_spec(
-                media, title, body, desc, cta, durl, url)}
+            AdCreative.Field.asset_feed_spec: feed}
         params = {Ad.Field.name: ad_name,
                   Ad.Field.status: ad_status,
                   Ad.Field.adset_id: asid[0],
@@ -1771,10 +1945,11 @@ class AdSetUpload(object):
     bill_evt = 'adset_billing_event'
     prom_page = 'adset_page_id'
     dynamic_creative = 'adset_dynamic_creative'
+    location_types = 'adset_location_types'
     snapshot_cols = [budget_type, budget_value, goal, bid, start_time,
                      end_time, status, bill_evt, target, country, locations,
                      age_min, age_max, genders, device, pubs, pos,
-                     dynamic_creative]
+                     dynamic_creative, location_types]
     live_fields = ('id', 'name', 'campaign_id', 'optimization_goal',
                    'billing_event', 'promoted_object', 'targeting',
                    'frequency_control_specs', 'daily_budget',
@@ -1822,6 +1997,13 @@ class AdSetUpload(object):
                               targeting.get('excluded_geo_locations'))
 
     @staticmethod
+    def live_location_types(targeting):
+        """The location types cell for a live ad set's targeting: who in
+        its places it reaches, as Meta lists them."""
+        return utl.join_list((targeting.get('geo_locations') or {}).get(
+            LOCATION_TYPES))
+
+    @staticmethod
     def live_goal(fields):
         """The optimization goal as ``create_adset`` reads it, a REACH
         goal carrying its frequency cap as ``REACH|days|max``."""
@@ -1847,6 +2029,7 @@ class AdSetUpload(object):
             asu.target: asu.live_target_tokens(targeting),
             asu.country: asu.live_countries(targeting),
             asu.locations: asu.live_locations(targeting),
+            asu.location_types: asu.live_location_types(targeting),
             asu.age_min: targeting.get('age_min'),
             asu.age_max: targeting.get('age_max'),
             asu.genders: genders[0] if len(genders) == 1 else '',
@@ -1885,6 +2068,7 @@ class AdSetUpload(object):
         self.as_bill_evt = None
         self.as_prom_page = None
         self.as_dynamic_creative = ''
+        self.as_location_types = ''
         if self.config_file:
             self.load_config(self.config_file)
 
@@ -1892,7 +2076,8 @@ class AdSetUpload(object):
         config_file = os.path.join(config_path, config_file)
         df = pd.read_excel(config_file)
         df = df.dropna(subset=[self.name])
-        for col in (self.locations, self.dynamic_creative):
+        for col in (self.locations, self.dynamic_creative,
+                    self.location_types):
             df[col] = df.get(col, '')
         df[self.dynamic_creative] = df[self.dynamic_creative].map(
             dynamic_adset_cell)
@@ -1959,6 +2144,7 @@ class AdSetUpload(object):
         self.as_bill_evt = self.config[adset][self.bill_evt]
         self.as_prom_page = self.config[adset][self.prom_page]
         self.as_dynamic_creative = self.config[adset][self.dynamic_creative]
+        self.as_location_types = self.config[adset][self.location_types]
 
     def upload_all_adsets(self, api):
         total_adsets = str(len(self.config))
@@ -1998,7 +2184,8 @@ class AdSetUpload(object):
             self.as_age_min, self.as_age_max, self.as_genders,
             self.as_device, self.as_pubs, self.as_pos,
             locations=self.as_locations,
-            dynamic_creative=self.as_dynamic_creative) or []
+            dynamic_creative=self.as_dynamic_creative,
+            location_types=self.as_location_types) or []
         return [{
             'source_name': self.as_name,
             'object_level': 'Adset',
@@ -2031,8 +2218,9 @@ class AdUpload(object):
     status = 'ad_status'
     multi_advertiser_ads = 'multi_advertiser_ads'
     creative_format = 'creative_format'
+    placements = 'creative_placements'
     snapshot_cols = [status, title, body, desc, cta, link, d_link, url_tags,
-                     multi_advertiser_ads, creative_format]
+                     multi_advertiser_ads, creative_format, placements]
     live_fields = ('id', 'name', 'adset_id',
                    'creative{object_story_spec,instagram_actor_id,url_tags}',
                    'created_time', 'updated_time')
@@ -2085,6 +2273,7 @@ class AdUpload(object):
         self.ad_status = None
         self.ad_multi_advertiser_ads = 'OPT_OUT'
         self.ad_format = ''
+        self.ad_placements = ''
         self.video_ids = set()
         self.config = None
         if self.config_file:
@@ -2148,6 +2337,7 @@ class AdUpload(object):
         self.ad_multi_advertiser_ads = self.config[ad].get(
             self.multi_advertiser_ads, 'OPT_OUT')
         self.ad_format = self.config[ad].get(self.creative_format, '')
+        self.ad_placements = self.config[ad].get(self.placements, '')
         self.ad_status = self.config[ad][self.status]
 
     def upload_all_creatives(self, api, creative_class):
@@ -2163,7 +2353,7 @@ class AdUpload(object):
 
     def add_thumbnail_images(self, api, videos, table=None):
         """Fill absent video covers once per asset, isolating failed
-        rows; dynamic creative ads keep their videos without covers."""
+        rows; asset-feed ads keep their videos without covers."""
         table = table or {}
         video_ids = {table.get(f'creative/{name}') for name in videos
                      if name.rsplit('.', 1)[-1].lower() in utl.video_types}
@@ -2173,7 +2363,7 @@ class AdUpload(object):
         errors = {}
         self.thumbnail_errors = {}
         for key, row in self.config.items():
-            if is_dynamic(row.get(self.creative_format)):
+            if builds_feed(row.get(self.creative_format)):
                 continue
             for creative in row[self.filename]:
                 if len(creative) != 1 or creative[0] not in video_ids:
@@ -2269,16 +2459,23 @@ class AdUpload(object):
             return self._ad_skip_result(utl.NO_CREATIVE)
         outcomes = []
         dynamic = is_dynamic(self.ad_format)
-        if dynamic or len(self.ad_filename) > 1:
+        placed = is_by_placement(self.ad_format)
+        if dynamic or placed or len(self.ad_filename) > 1:
+            media = self.ad_filename
+            if dynamic:
+                media = self.asset_feed_media()
+            elif placed:
+                media = self.feed_cards()
             outcomes = api.create_ad(
                 self.ad_name, asids, self.ad_title, self.ad_body,
                 self.ad_desc, self.ad_cta, self.ad_d_link,
                 self.ad_link, self.ad_prom_page, self.ad_ig_id,
-                self.ad_view_tag, self.ad_status,
-                self.asset_feed_media() if dynamic else self.ad_filename,
+                self.ad_view_tag, self.ad_status, media,
                 url_tags=self.ad_url_tags,
                 multi_advertiser_ads=self.ad_multi_advertiser_ads,
-                creative_format=DYNAMIC_FORMAT if dynamic else '')
+                creative_format=(utl.cell_text(self.ad_format).upper()
+                                 if dynamic or placed else ''),
+                placements=self.ad_placements)
         elif len(self.ad_filename) == 1 and len(self.ad_filename[0]) == 1:
             outcomes = api.create_ad(
                 self.ad_name, asids, self.ad_title[0],
@@ -2298,16 +2495,24 @@ class AdUpload(object):
                 multi_advertiser_ads=self.ad_multi_advertiser_ads)
         return self._ad_results(outcomes or [])
 
-    def asset_feed_media(self):
-        """The current dynamic creative ad's media as Meta's asset feed
-        lists them: images by hash, videos by id with any cover hash."""
-        media = {'images': [], 'videos': []}
+    def feed_cards(self):
+        """The current asset-feed ad's files in the cell's order, each
+        ``(images or videos, asset)`` as Meta's feed lists it."""
+        cards = []
         for card in self.ad_filename:
             if len(card) == 1 and card[0] not in self.video_ids:
-                media['images'].append({'hash': card[0]})
+                cards.append(('images', {'hash': card[0]}))
             else:
-                media['videos'].append({'video_id': card[0], **(
-                    {'thumbnail_hash': card[1]} if len(card) > 1 else {})})
+                cards.append(('videos', {'video_id': card[0], **(
+                    {'thumbnail_hash': card[1]} if len(card) > 1 else {})}))
+        return cards
+
+    def asset_feed_media(self):
+        """The current dynamic creative ad's media by kind, for Meta to
+        mix in no order."""
+        media = {'images': [], 'videos': []}
+        for kind, asset in self.feed_cards():
+            media[kind].append(asset)
         return media
 
     def _ad_results(self, outcomes):

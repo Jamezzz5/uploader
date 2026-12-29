@@ -84,7 +84,12 @@ DEMAND_GEN_BIDDING = {
     'TARGET_SPEND': ('targetSpend', 'cpcBidCeilingMicros', True, False),
     'TARGET_CPC': ('targetCpc', 'targetCpcMicros', True, True)}
 TOTAL_BUDGET = 'TOTAL'
-BUDGET_PERIODS = ('DAILY', TOTAL_BUDGET)
+PER_DAY_BUDGET = 'PER_DAY'
+BUDGET_PERIODS = ('DAILY', TOTAL_BUDGET, PER_DAY_BUDGET)
+DAY_AMOUNT_FOR_TOTAL = (
+    'Google holds this budget as one total for the flight, and Budget '
+    'Period says Budget is the amount for each day. Set Budget Period to '
+    'Total for the flight and Budget to the whole amount.')
 DEMAND_GEN_CHANNELS = {
     'YOUTUBE_IN_STREAM': 'youtubeInStream', 'YOUTUBE_IN_FEED': 'youtubeInFeed',
     'YOUTUBE_SHORTS': 'youtubeShorts', 'DISCOVER': 'discover',
@@ -126,13 +131,33 @@ AUDIENCES = {
                'customAudiences'),
     'combined': ('combinedAudience', 'COMBINED_AUDIENCE',
                  'combinedAudience', 'combinedAudiences'),
-    'audience': ('audience', 'AUDIENCE', 'audience', 'audiences')}
+    'audience': ('audience', 'AUDIENCE', 'audience', 'audiences'),
+    'customintent': ('customIntent', 'CUSTOM_INTENT', 'customIntent',
+                     'customInterests'),
+    'customaffinity': ('customAffinity', 'CUSTOM_AFFINITY', 'customAffinity',
+                       'customInterests')}
+CONTENT_TARGETS = {
+    'topic': ('topic', 'TOPIC', 'topicConstant', 'topicConstants'),
+    'placement': ('placement', 'PLACEMENT', 'url', ''),
+    'channel': ('youtubeChannel', 'YOUTUBE_CHANNEL', 'channelId', ''),
+    'video': ('youtubeVideo', 'YOUTUBE_VIDEO', 'videoId', '')}
+TARGETS = {**AUDIENCES, **CONTENT_TARGETS}
+TARGET_DIMENSIONS = {'topic': 'TOPIC', 'placement': 'PLACEMENT',
+                     'channel': 'PLACEMENT', 'video': 'PLACEMENT'}
 CRITERION_KINDS = {
     **{spec[1]: kind for kind, spec
-       in {**DEMOGRAPHICS, **AUDIENCES}.items()},
+       in {**DEMOGRAPHICS, **TARGETS}.items()},
     **{spec['type']: kind for kind, spec in CRITERIA_KINDS.items()}}
 AUDIENCE_MODES = {'TARGETING': False, 'OBSERVATION': True}
 AUDIENCE_DIMENSION = 'AUDIENCE'
+VIDEO_PLACES = {'IN_FEED': 'inFeedPreference',
+                'IN_STREAM': 'inStreamPreference',
+                'SHORTS': 'shortsPreference'}
+VIDEO_PLACE_SEP = ';'
+VIDEO_PLACE_KEY = 'adVideoAssetInventoryPreferences'
+PIN_LINES = {'H': ('headlines', 'HEADLINE', 3),
+             'D': ('descriptions', 'DESCRIPTION', 2)}
+PIN_TOKEN = re.compile(r'([HD])(\d+)::(\d)')
 
 
 def _snake(name):
@@ -155,7 +180,7 @@ HELD_CRITERION_FIELDS = (
     *(f'ad_group_criterion.{_snake(field)}.type'
       for field, _type, _values in DEMOGRAPHICS.values()),
     *(f'ad_group_criterion.{_snake(field)}.{_snake(key)}'
-      for field, _type, key, _collection in AUDIENCES.values()))
+      for field, _type, key, _collection in TARGETS.values()))
 PLACE_CRITERION_FIELDS = {
     kind: f"ad_group_criterion.{kind}.{_snake(spec['field'])}"
     for kind, spec in CRITERIA_KINDS.items()}
@@ -230,20 +255,24 @@ def criteria_tokens(value):
 
 
 def audience_tokens(value):
-    """``[(kind, id, excluded)]`` from an Audiences cell of ``|``
-    separated ``kind::id``, a leading ``-`` excluding that one."""
+    """``[(kind, id, excluded)]`` from an Audiences cell of ``|`` separated
+    ``kind::id``, a leading ``-`` excluding that one."""
     tokens = {}
     for part in pipe_list(value):
         excluded = part.startswith('-')
         kind, _, audience_id = (part[1:] if excluded else part).partition(
             AUDIENCE_SEP)
         kind, audience_id = kind.strip().lower(), audience_id.strip()
-        if kind not in AUDIENCES or not audience_id.isdigit():
+        numbered = kind in TARGETS and TARGETS[kind][3]
+        if kind not in TARGETS or not audience_id or (
+                numbered and not audience_id.isdigit()):
             raise ValueError(
                 f'Audiences "{part}" is not an audience Google Ads takes. '
-                f'Use one of {", ".join(AUDIENCES)}, then {AUDIENCE_SEP}, '
+                f'Use one of {", ".join(TARGETS)}, then {AUDIENCE_SEP}, '
                 f'then its id in this account, such as userlist'
-                f'{AUDIENCE_SEP}123. Put - in front to exclude it.')
+                f'{AUDIENCE_SEP}123, or for a placement, channel or video '
+                f'its address or YouTube id, such as placement'
+                f'{AUDIENCE_SEP}example.com. Put - in front to exclude it.')
         if tokens.setdefault((kind, audience_id), excluded) != excluded:
             raise ValueError(
                 f'Audiences "{part}" is both targeted and excluded. Keep '
@@ -309,8 +338,8 @@ def held_criteria(row, sheet_lists=()):
 
 
 def _held_criterion(adgroup_resource, kind, value, negative=False):
-    """One ``AdGroupCriterion`` to create: a demographic value, an
-    audience, or a Demand Gen ad group's location or language."""
+    """One ``AdGroupCriterion`` to create for a demographic value, a
+    target, or a Demand Gen ad group's location or language."""
     customer = adgroup_resource.split('/')[1]
     if kind in CRITERIA_KINDS:
         return _criterion(customer, '', kind, value, negative,
@@ -318,8 +347,12 @@ def _held_criterion(adgroup_resource, kind, value, negative=False):
     if kind in DEMOGRAPHICS:
         body = {DEMOGRAPHICS[kind][0]: {'type': value}}
     else:
-        field, _type, key, collection = AUDIENCES[kind]
-        body = {field: {key: f'customers/{customer}/{collection}/{value}'}}
+        field, _type, key, collection = TARGETS[kind]
+        if kind in AUDIENCES:
+            value = f'customers/{customer}/{collection}/{value}'
+        elif collection:
+            value = f'{collection}/{value}'
+        body = {field: {key: value}}
     flag = {'negative': True} if negative else {'status': 'ENABLED'}
     return {'adGroup': adgroup_resource, **flag, **body}
 
@@ -334,11 +367,78 @@ def live_criterion(criterion):
         value = _last_id((criterion.get(kind) or {}).get(
             CRITERIA_KINDS[kind]['field']))
     elif kind:
-        field, _type, key, _collection = AUDIENCES[kind]
-        value = _last_id((criterion.get(field) or {}).get(key))
+        field, _type, key, collection = TARGETS[kind]
+        value = (criterion.get(field) or {}).get(key)
+        value = _last_id(value) if collection else str(value or '')
     else:
         return None
     return (kind, value) if value else None
+
+
+def video_token(text):
+    """``(YouTube id, adVideoAssetInfo or None)`` from one part of a Videos
+    cell: an id, or ``id::IN_STREAM;SHORTS`` naming where to prefer it."""
+    video_id, marked, places = str(text).partition(AUDIENCE_SEP)
+    if not marked:
+        return video_id.strip(), None
+    picked = {_enum_word(place) for place in places.split(VIDEO_PLACE_SEP)
+              if place.strip()}
+    if not picked or picked - set(VIDEO_PLACES):
+        raise ValueError(
+            f'Videos "{text}" does not name where to prefer the video. '
+            f'After {AUDIENCE_SEP} use any of {", ".join(VIDEO_PLACES)} '
+            f'with {VIDEO_PLACE_SEP} between them, such as dQw4w9WgXcQ'
+            f'{AUDIENCE_SEP}IN_STREAM{VIDEO_PLACE_SEP}SHORTS.')
+    return video_id.strip(), {VIDEO_PLACE_KEY: {
+        field: name in picked for name, field in VIDEO_PLACES.items()}}
+
+
+def live_video_token(video_id, info):
+    """The inverse of :func:`video_token`, or None when the video holds a
+    preference the cell cannot."""
+    if not info:
+        return video_id
+    places = info.get(VIDEO_PLACE_KEY) or {}
+    picked = [name for name, field in VIDEO_PLACES.items()
+              if places.get(field)]
+    if (set(info) != {VIDEO_PLACE_KEY} or not picked
+            or set(places) != set(VIDEO_PLACES.values())):
+        return None
+    return f'{video_id}{AUDIENCE_SEP}{VIDEO_PLACE_SEP.join(picked)}'
+
+
+def pin_tokens(value):
+    """``{(list, index): pinnedField}`` from a Pins cell of ``|`` separated
+    ``H2::1``, the second headline held to position 1."""
+    pins = {}
+    for part in pipe_list(value):
+        found = PIN_TOKEN.fullmatch(part.replace(' ', '').upper())
+        lines, field, most = PIN_LINES[found[1]] if found else ('', '', 0)
+        if not found or int(found[2]) < 1 or not 1 <= int(found[3]) <= most:
+            raise ValueError(
+                f'Pins "{part}" is not a pin Google Ads takes. Use H or D, '
+                f'the number of the headline or description, {AUDIENCE_SEP}'
+                ' and its position (1 to 3 for a headline, 1 or 2 for a '
+                f'description), such as H2{AUDIENCE_SEP}1.')
+        pins[(lines, int(found[2]) - 1)] = f'{field}_{found[3]}'
+    return pins
+
+
+def pins_cell(headlines, descriptions):
+    """The inverse of :func:`pin_tokens`, or None when a line is pinned
+    somewhere the cell cannot name."""
+    parts = []
+    for letter, lines in (('H', headlines), ('D', descriptions)):
+        _list, field, most = PIN_LINES[letter]
+        for number, line in enumerate(lines or [], 1):
+            pinned = line.get('pinnedField')
+            if not pinned:
+                continue
+            place = pinned.removeprefix(f'{field}_')
+            if not (place.isdigit() and 1 <= int(place) <= most):
+                return None
+            parts.append(f'{letter}{number}{AUDIENCE_SEP}{place}')
+    return '|'.join(parts)
 
 
 def audience_mode(value):
@@ -371,6 +471,14 @@ def live_audience_mode(setting):
             return ('OBSERVATION' if restriction.get('bidOnly')
                     else 'TARGETING')
     return ''
+
+
+def observed_dimensions(setting):
+    """The targeting dimensions a live ad group's ``targetingSetting`` only
+    observes."""
+    return {restriction.get('targetingDimension') for restriction
+            in (setting or {}).get('targetRestrictions') or []
+            if restriction.get('bidOnly')}
 
 
 def is_demand_gen(channel):
@@ -691,14 +799,23 @@ def _update_micros(value, days=1):
         raise ValueError('Enter a numeric budget or bid.') from exc
 
 
+def is_per_day(value):
+    """Whether a Budget Period cell says Budget is each day's amount."""
+    return _enum_word(cell_text(value)) == PER_DAY_BUDGET
+
+
 def campaign_daily_micros(row):
-    """Convert a file's total budget over its inclusive flight to micros."""
+    """A file row's budget for one day in micros: its total over its
+    flight, or the amount itself when Budget Period says so."""
+    per_day = is_per_day(row.get(CampaignUpload.budget_period))
+    if per_day and not cell_text(row.get('endDate')):
+        return _update_micros(row.get('budget'))
     start = pd.Timestamp(_update_date(row.get('startDate')))
     end = pd.Timestamp(_update_date(row.get('endDate')))
     days = (end - start).days + 1
     if days <= 0:
         raise ValueError('The flight must end on or after it starts.')
-    return _update_micros(row.get('budget'), days)
+    return _update_micros(row.get('budget'), 1 if per_day else days)
 
 
 def _update_operation(kind, resource, values):
@@ -715,9 +832,10 @@ def _update_operation(kind, resource, values):
 
 
 def _rsa_text(row):
-    """A responsive search ad's whole headline and description lists,
-    built as the create path builds them, since each list is replaced."""
-    keys = (*RSA_TEXT_COLS, 'shortHeadline', 'longHeadline', AdUpload.type)
+    """A responsive search ad's whole headline and description lists and
+    display path, as the create path builds them."""
+    keys = (*RSA_TEXT_COLS, *RSA_PATHS, 'shortHeadline', 'longHeadline',
+            AdUpload.type)
     text = Ad({key: row.get(key) for key in keys}).ad_dict.get(
         'responsiveSearchAd')
     if not text:
@@ -1053,18 +1171,28 @@ class AwApi(object):
         columns = [col for col in changes if col in AD_BODY_COLS]
         key = AD_TYPE_KEYS.get(cell_text(row.get(AdUpload.type)))
         fields = ASSET_AD_FIELDS.get(key)
-        held = RSA_TEXT_COLS if fields is None else {
+        held = (*RSA_TEXT_COLS, *RSA_PATHS) if fields is None else {
             cell for _kind, cells in fields.values() for cell in cells}
         stray = [col for col in columns if col not in held]
         if stray:
             labels = ', '.join(
                 _snake(col).replace('_', ' ').title() for col in stray)
-            raise ValueError(f'{labels} changes in place on video and '
-                             'Demand Gen ads only, and only on a type that '
-                             'shows it.')
-        if fields is None:
-            return 'responsiveSearchAd', _rsa_text(row), []
-        return key, *self._asset_ad_body(customer, row, key, columns)
+            where = ('responsive search ads only.'
+                     if stray == [AdUpload.pins] else
+                     'video and Demand Gen ads only, and only on a type '
+                     'that shows it.')
+            raise ValueError(f'{labels} changes in place on {where}')
+        if fields is not None:
+            return key, *self._asset_ad_body(customer, row, key, columns)
+        text = _rsa_text(row)
+        body = {}
+        if set(columns) & set(RSA_TEXT_COLS):
+            body = {field: text[field]
+                    for field in ('headlines', 'descriptions')}
+        for column, path in RSA_PATHS.items():
+            if column in columns:
+                body[path] = text.get(path, '')
+        return 'responsiveSearchAd', body, []
 
     def _asset_ad_body(self, customer, row, key, columns=None):
         """``(body, operations)`` for an asset-built ad of type ``key``,
@@ -1078,10 +1206,16 @@ class AwApi(object):
                 continue
             texts = _cell_texts(row, cells)
             if kind in (_VIDEOS, _CALLS):
+                places = []
+                if kind == _VIDEOS:
+                    texts, places = video_places(key, texts)
                 assets, created = self._held_assets(
                     customer, *_asset_values(kind, texts), len(operations))
                 operations += created
                 body[field] = [{'asset': asset} for asset in assets]
+                for entry, info in zip(body[field], places):
+                    if info:
+                        entry['adVideoAssetInfo'] = info
             elif kind == _IMAGES:
                 body[field] = [{'asset': _image_asset(customer, image_id)}
                                for image_id in texts]
@@ -1342,7 +1476,7 @@ class AwApi(object):
         kinds, keep, create = set(), set(), []
         for column, value in cells.items():
             if column == AdGroupUpload.audiences:
-                kinds.update(AUDIENCES)
+                kinds.update(TARGETS)
                 create += audience_tokens(value)
                 continue
             if column in ADGROUP_PLACE_COLUMNS:
@@ -1464,6 +1598,8 @@ class AwApi(object):
             if period == 'DAILY':
                 values['amountMicros'] = campaign_daily_micros(row)
             elif 'budget' in changes:
+                if is_per_day(row.get(CampaignUpload.budget_period)):
+                    raise ValueError(DAY_AMOUNT_FOR_TOTAL)
                 values['totalAmountMicros'] = _update_micros(row.get('budget'))
         if 'deliveryMethod' in changes:
             values['deliveryMethod'] = str(row['deliveryMethod'])
@@ -1595,18 +1731,22 @@ class AwApi(object):
         return id_dict
 
     def set_budget(self, name, budget, start_date, end_date, total=False,
-                   own=False):
-        """Create a campaign's budget, daily over the flight or with
-        ``total`` one custom period, unshared when ``own``."""
-        start = dt.datetime.strptime(start_date, "%Y-%m-%d").date()
-        end = dt.datetime.strptime(end_date, "%Y-%m-%d").date()
-        total_days = (end - start).days + 1
-        daily_budget = budget / total_days
+                   own=False, per_day=False):
+        """Create a campaign's budget: daily over the flight, one custom
+        period with ``total``, or ``per_day`` as given; unshared when
+        ``own``."""
+        if total:
+            amount = {'totalAmountMicros': _update_micros(budget),
+                      'period': 'CUSTOM_PERIOD'}
+        elif per_day:
+            amount = {'amountMicros': _update_micros(budget)}
+        else:
+            start = dt.datetime.strptime(start_date, "%Y-%m-%d").date()
+            end = dt.datetime.strptime(end_date, "%Y-%m-%d").date()
+            total_days = (end - start).days + 1
+            amount = {'amountMicros': int(budget / total_days * 1000000)}
         name = '{}-{}'.format(name, uuid.uuid4())
-        budget_body = {'name': '{}-{}'.format(name, uuid.uuid4()), **(
-            {'totalAmountMicros': _update_micros(budget),
-             'period': 'CUSTOM_PERIOD'} if total
-            else {'amountMicros': int(daily_budget * 1000000)})}
+        budget_body = {'name': '{}-{}'.format(name, uuid.uuid4()), **amount}
         if own:
             budget_body['explicitlyShared'] = False
         r = self.mutate_service('campaignBudgets', budget_body)
@@ -1869,7 +2009,7 @@ class CampaignUpload(object):
         date_cols = [self.sd, self.ed]
         df = utl.data_to_type(df, date_col=[self.sd, self.ed])
         for col in date_cols:
-            df[col] = df[col].dt.strftime('%Y-%m-%d')
+            df[col] = df[col].dt.strftime('%Y-%m-%d').fillna('')
         self.config = df.to_dict(orient='index')
         for k in self.config:
             for item in [self.network, self.strategy]:
@@ -2017,17 +2157,18 @@ class Campaign(object):
         return is_demand_gen(getattr(self, 'advertisingChannelType', ''))
 
     def budget_options(self):
-        """``AwApi.set_budget`` options: a flight total when Budget Period
-        says so, never shared for Demand Gen or a total."""
+        """``AwApi.set_budget`` options, shared only for a budget spread
+        over the flight outside Demand Gen."""
         value = getattr(self, 'budget_period', '')
         period = _enum_word(cell_text(value))
         if period and period not in BUDGET_PERIODS:
             raise ValueError(
                 f'Budget Period "{value}" is not one Google Ads takes. Use '
-                f'{" or ".join(BUDGET_PERIODS)}, or leave it blank for '
+                f'{", ".join(BUDGET_PERIODS)}, or leave it blank for '
                 'daily.')
-        total = period == TOTAL_BUDGET
-        return {'total': total, 'own': total or self.is_demand_gen()}
+        total, per_day = period == TOTAL_BUDGET, period == PER_DAY_BUDGET
+        return {'total': total, 'per_day': per_day,
+                'own': total or per_day or self.is_demand_gen()}
 
     def create_cam_dict(self):
         """Build a v24 campaign with flight times and its political
@@ -2620,13 +2761,14 @@ class AdUpload(object):
     square_images = 'square_marketing_images'
     portrait_images = 'portrait_marketing_images'
     tall_portrait_images = 'tall_portrait_marketing_images'
+    pins = 'pins'
     snapshot_cols = [type, headline1, headline2, headline3, description,
                      description2, final_url, display_url, track_url,
                      final_url_suffix, extra_headlines, extra_descriptions,
                      business_name, videos, long_headlines, call_to_action,
                      breadcrumb1, breadcrumb2, logo_images, companion_banner,
                      marketing_images, square_images, portrait_images,
-                     tall_portrait_images]
+                     tall_portrait_images, pins]
     live_fields = ('ad_group_ad.ad.id', 'ad_group_ad.ad.name',
                    'ad_group_ad.ad.type', 'ad_group_ad.ad.final_urls',
                    'ad_group_ad.ad.tracking_url_template',
@@ -2713,9 +2855,8 @@ class AdUpload(object):
     def upload_ad(self, api, ad_id, cu):
         """Create one ad, or skip one the account already has by its name
         or the id in its mirrored name."""
-        ad = self.set_ad(ad_id)
         result = {
-            'source_name': ad.name,
+            'source_name': self.config[ad_id].get(self.name),
             'object_level': 'Ad',
             'uploader_type': 'Adwords',
             'platform_id': None,
@@ -2724,6 +2865,10 @@ class AdUpload(object):
             'error_code': None,
             'error_message': None,
         }
+        try:
+            ad = self.set_ad(ad_id)
+        except ValueError as exc:
+            return utl.fail_result(result, exc)
         if not ad.set_parent(api):
             result['status'] = 'skipped_dep_missing'
             result['error_message'] = (
@@ -2828,6 +2973,7 @@ class Ad(object):
                             *pipe_list(self.extra_descriptions)]
             descriptions = [{'text': '{}'.format(x)} for x in descriptions if x]
             ad_dict['descriptions'] = descriptions
+            self.set_pins_and_paths(ad_dict)
         if self.AdType == 'ExpandedTextAd':
             ad_dict['headlinePart1'] = '{}'.format(self.headlinePart1)
             ad_dict['headlinePart2'] = '{}'.format(self.headlinePart2)
@@ -2850,6 +2996,26 @@ class Ad(object):
             key = AD_TYPE_KEYS.get(self.AdType, self.AdType)
             final_ad_dict[key] = ad_dict
         return final_ad_dict
+
+    def set_pins_and_paths(self, ad_dict):
+        """Put the Pins cell and the breadcrumbs on a responsive search ad.
+
+        :raises ValueError: a pin on a line the ad lacks, or a second
+            breadcrumb with no first.
+        """
+        for (lines, index), field in pin_tokens(
+                getattr(self, AdUpload.pins, None)).items():
+            if index >= len(ad_dict[lines]):
+                raise ValueError(
+                    f'Pins names {lines[:-1]} {index + 1}, and the ad has '
+                    f'{len(ad_dict[lines])}. Pin a line the ad has.')
+            ad_dict[lines][index]['pinnedField'] = field
+        paths = {path: cell_text(getattr(self, column, None))
+                 for column, path in RSA_PATHS.items()}
+        if paths['path2'] and not paths['path1']:
+            raise ValueError('Breadcrumb 2 shows only after Breadcrumb 1. '
+                             'Fill Breadcrumb 1, or clear Breadcrumb 2.')
+        ad_dict.update({path: text for path, text in paths.items() if text})
 
     def check_exists(self, api, cu):
         self.set_operand(api)
@@ -2912,7 +3078,8 @@ UPDATE_COLUMN_FIELDS = {
            **{col: 'responsiveSearchAd' for col in (
                AdUpload.headline1, AdUpload.headline2, AdUpload.headline3,
                AdUpload.description, AdUpload.description2,
-               AdUpload.extra_headlines, AdUpload.extra_descriptions)},
+               AdUpload.extra_headlines, AdUpload.extra_descriptions,
+               AdUpload.pins)},
            **{col: AD_TYPE_KEYS[VIDEO_AD] for col in (
                AdUpload.business_name, *VIDEO_AD_COLS)},
            **dict.fromkeys(_IMAGE_FIELDS.values(),
@@ -2927,6 +3094,7 @@ ADGROUP_CRITERIA_COLUMNS = (AdGroupUpload.audiences, *DEMOGRAPHICS,
 
 RSA_TEXT_COLS = tuple(col for col, field in UPDATE_COLUMN_FIELDS['Ad'].items()
                       if field == 'responsiveSearchAd')
+RSA_PATHS = {AdUpload.breadcrumb1: 'path1', AdUpload.breadcrumb2: 'path2'}
 ONE_TEXT_COLS = (AdUpload.headline1, AdUpload.headline2, AdUpload.headline3,
                  AdUpload.description, AdUpload.description2,
                  AdUpload.business_name, AdUpload.breadcrumb1,
@@ -3034,6 +3202,19 @@ def _cell_texts(row, cells):
     return [text for text in texts if text]
 
 
+def video_places(key, texts):
+    """``(YouTube ids, adVideoAssetInfos)`` for a Videos cell's parts; only
+    a Demand Gen video ad takes a placement."""
+    tokens = [video_token(text) for text in texts]
+    if key != AD_TYPE_KEYS[DEMAND_GEN_VIDEO_AD] and any(
+            info for _video_id, info in tokens):
+        raise ValueError(
+            'Only a Demand Gen video ad takes a placement after a video '
+            f'id. Remove everything from {AUDIENCE_SEP} on in Videos.')
+    return ([video_id for video_id, _info in tokens],
+            [info for _video_id, info in tokens])
+
+
 def _asset_values(kind, texts):
     """``(asset type, values)`` for a Videos or Demand Gen Call to Action
     cell's parts, refusing one Google cannot hold."""
@@ -3077,7 +3258,7 @@ CLEARABLE_UPDATE_COLS = frozenset((
     AdUpload.track_url, AdUpload.display_url, AdUpload.final_url_suffix,
     AdUpload.extra_headlines, AdUpload.extra_descriptions,
     AdUpload.call_to_action, AdUpload.breadcrumb1, AdUpload.breadcrumb2,
-    AdUpload.companion_banner,
+    AdUpload.companion_banner, AdUpload.pins,
     *ADGROUP_CRITERIA_COLUMNS, AdGroupUpload.audience_mode,
     AdGroupUpload.channels))
 
